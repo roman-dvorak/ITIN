@@ -10,6 +10,10 @@
       <p class="text-sm text-slate-600">Asset detail</p>
     </div>
     <div class="flex items-center gap-2">
+      <form method="post" action="{% url 'inventory:asset-check' asset.id %}">
+        {% csrf_token %}
+        <button type="submit" class="rounded bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-700" title="Confirm this asset exists">Check asset</button>
+      </form>
       {% if can_edit %}
         <a href="{% url 'inventory:asset-edit' asset.id %}" class="rounded bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700">Edit asset</a>
       {% endif %}
@@ -86,6 +90,15 @@
           <div><dt class="font-semibold text-slate-700">Lifetime override</dt><dd>{{ asset.lifetime_override_months }} months</dd></div>
         {% endif %}
         <div><dt class="font-semibold text-slate-700">Last seen</dt><dd>{% if asset.last_seen %}{{ asset.last_seen|date:"Y-m-d H:i" }}{% else %}-{% endif %}</dd></div>
+        <div>
+          <dt class="font-semibold text-slate-700">Last checked</dt>
+          <dd>
+            {% if asset.last_checked_at %}
+              {{ asset.last_checked_at|date:"Y-m-d H:i" }}
+              <span class="text-slate-500">({% if asset.last_checked_by %}{{ asset.last_checked_by.email }}{% else %}{{ asset.get_last_check_source_display }}{% endif %})</span>
+            {% else %}-{% endif %}
+          </dd>
+        </div>
       </dl>
     </article>
   </section>
@@ -130,6 +143,10 @@
         <p class="text-sm text-slate-500">No description.</p>
       {% endif %}
     </article>
+  </section>
+
+  <section class="mb-4 rounded-lg border border-slate-200 bg-white p-4">
+    {% include "inventory/partials/asset_software_section.html" %}
   </section>
 
   {# Row 3: Ports & Interfaces #}

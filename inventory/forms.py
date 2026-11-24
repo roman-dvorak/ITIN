@@ -1,11 +1,13 @@
 from django import forms
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.utils import timezone
 
 from .access import assignable_locations_for_user
 from .models import (
     Asset,
     AssetOS,
+    AssetSoftware,
     AssetTag,
     GuestDevice,
     Location,
@@ -14,6 +16,8 @@ from .models import (
     NetworkInterface,
     OrganizationalGroup,
     Port,
+    Software,
+    SoftwareCategory,
     normalize_mac,
     validate_mac,
 )
@@ -96,19 +100,248 @@ class AssetEditForm(forms.ModelForm):
             required=False,
             label="Location",
         )
-        self.fields["tags"].queryset = AssetTag.objects.all()
+        if "tags" in self.fields:
+            self.fields["tags"].queryset = AssetTag.objects.all()
         self.fields["owner"].queryset = User.objects.filter(is_active=True).order_by("email")
         if user.is_superuser:
-            self.fields["groups"].queryset = OrganizationalGroup.objects.all().order_by("name")
+            if "groups" in self.fields:
+                self.fields["groups"].queryset = OrganizationalGroup.objects.all().order_by("name")
             self.fields["location"].queryset = Location.objects.select_related("parent").order_by("name")
         else:
-            self.fields["groups"].queryset = user.asset_admin_groups.order_by("name")
+            if "groups" in self.fields:
+                self.fields["groups"].queryset = user.asset_admin_groups.order_by("name")
             allowed_ids = set(assignable_locations_for_user(user).values_list("id", flat=True))
             if self.instance and self.instance.pk and self.instance.location_id:
                 allowed_ids.add(self.instance.location_id)
             self.fields["location"].queryset = Location.objects.filter(id__in=allowed_ids).select_related("parent").order_by("name")
         apply_base_field_styles(self.fields)
         apply_select2(self.fields, ["owner", "groups", "asset_type", "status", "location", "tags"])
+
+
+# Default interfaces editable from the asset table quick edit.
+# Matching follows existing data conventions: identifiers first, port kind as fallback.
+DEFAULT_INTERFACES = {
+    "ethernet": {
+        "label": "Ethernet MAC",
+        "identifier": "eth0",
+        "aliases": ("eth0", "eth", "lan"),
+        "port_kind": Port.PortKind.RJ45,
+    },
+    "wifi": {
+        "label": "WiFi MAC",
+        "identifier": "wifi",
+        "aliases": ("wifi", "wlan", "wlan0"),
+        "port_kind": Port.PortKind.WIFI,
+    },
+}
+
+
+def find_default_interface(asset, key):
+    """Return the asset's default ethernet/wifi interface, or None."""
+    if not asset or not asset.pk:
+        return None
+    spec = DEFAULT_INTERFACES[key]
+    other_aliases = {
+        alias for other_key, other in DEFAULT_INTERFACES.items() if other_key != key for alias in other["aliases"]
+    }
+    interfaces = list(asset.interfaces.filter(active=True).select_related("port").order_by("id"))
+    for alias in spec["aliases"]:
+        for interface in interfaces:
+            if interface.identifier.lower() == alias:
+                return interface
+    for interface in interfaces:
+        if (
+            interface.port
+            and interface.port.port_kind == spec["port_kind"]
+            and interface.identifier.lower() not in other_aliases
+        ):
+            return interface
+    return None
+
+
+class AssetQuickEditForm(AssetEditForm):
+    """Subset of asset fields editable inline from the asset table.
+
+    Groups, tags and metadata are intentionally excluded: they are edited on the
+    full edit page where group-scoped permissions are handled explicitly.
+    """
+
+    class Meta(AssetEditForm.Meta):
+        fields = (
+            "name",
+            "asset_type",
+            "status",
+            "owner",
+            "location",
+            "asset_tag",
+            "serial_number",
+            "manufacturer",
+            "model",
+            "commissioning_date",
+            "notes",
+        )
+        widgets = {
+            "notes": forms.Textarea(attrs={"rows": 3}),
+            "commissioning_date": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.default_interfaces = {}
+        for key, spec in DEFAULT_INTERFACES.items():
+            interface = find_default_interface(self.instance, key)
+            self.default_interfaces[key] = interface
+            field = forms.CharField(
+                required=False,
+                max_length=17,
+                label=spec["label"],
+                initial=interface.mac_address if interface else "",
+            )
+            field.widget.attrs.update(
+                {
+                    "class": "w-full rounded border border-slate-300 px-3 text-sm h-9 py-1.5 font-mono",
+                    "placeholder": "aa:bb:cc:dd:ee:ff",
+                }
+            )
+            self.fields[f"{key}_mac"] = field
+
+    def _clean_default_mac(self, key):
+        mac = (self.cleaned_data.get(f"{key}_mac") or "").strip()
+        if not mac:
+            return None
+        mac = normalize_mac(mac)
+        validate_mac(mac)
+        current = self.default_interfaces.get(key)
+        conflict = NetworkInterface.objects.filter(mac_address=mac).select_related("asset")
+        if current:
+            conflict = conflict.exclude(pk=current.pk)
+        conflict = conflict.first()
+        if conflict:
+            raise forms.ValidationError(
+                f"MAC address is already used by {conflict.asset.name or conflict.asset_id}:{conflict.identifier}."
+            )
+        return mac
+
+    def clean_ethernet_mac(self):
+        return self._clean_default_mac("ethernet")
+
+    def clean_wifi_mac(self):
+        return self._clean_default_mac("wifi")
+
+    def clean(self):
+        cleaned = super().clean()
+        eth, wifi = cleaned.get("ethernet_mac"), cleaned.get("wifi_mac")
+        if eth and wifi and eth == wifi:
+            self.add_error("wifi_mac", "Ethernet and WiFi MAC addresses must differ.")
+        return cleaned
+
+    def save(self, commit=True):
+        with transaction.atomic():
+            asset = super().save(commit=commit)
+            if commit:
+                for key in DEFAULT_INTERFACES:
+                    self._save_default_interface(asset, key, self.cleaned_data.get(f"{key}_mac"))
+        return asset
+
+    def _save_default_interface(self, asset, key, mac):
+        spec = DEFAULT_INTERFACES[key]
+        interface = self.default_interfaces.get(key)
+        if interface:
+            # Only save on real change: interface saves revoke network approval.
+            if interface.mac_address != mac:
+                interface.mac_address = mac
+                interface.full_clean()
+                interface.save(update_fields=["mac_address", "updated_at"])
+            return
+        if not mac:
+            return
+        identifier = spec["identifier"]
+        port, _ = Port.objects.get_or_create(
+            asset=asset,
+            name=identifier,
+            defaults={"port_kind": spec["port_kind"]},
+        )
+        if not port.active:
+            port.active = True
+            port.save(update_fields=["active", "updated_at"])
+        # Reactivate a previously deactivated interface rather than violating uniqueness.
+        interface = NetworkInterface.objects.filter(asset=asset, identifier=identifier).first()
+        if interface is None:
+            interface = NetworkInterface(asset=asset, identifier=identifier)
+        interface.port = port
+        interface.mac_address = mac
+        interface.active = True
+        interface.full_clean()
+        interface.save()
+
+
+class AssetSoftwareForm(forms.ModelForm):
+    """Installed software entry. The name is matched (case-insensitive) against the
+    software catalog; unknown names create a new catalog entry."""
+
+    name = forms.CharField(max_length=200, label="Name")
+    category = forms.ModelChoiceField(
+        queryset=SoftwareCategory.objects.none(),
+        required=False,
+        label="Category",
+        empty_label="(keep / none)",
+    )
+
+    class Meta:
+        model = AssetSoftware
+        fields = ("version", "license_key", "notes", "metadata")
+        widgets = {
+            "notes": forms.Textarea(attrs={"rows": 2}),
+            "metadata": forms.Textarea(attrs={"rows": 2}),
+        }
+
+    field_order = ("name", "category", "version", "license_key", "notes", "metadata")
+
+    def __init__(self, *args, asset, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.asset = asset
+        self.fields["category"].queryset = SoftwareCategory.objects.filter(active=True)
+        self.fields["metadata"].required = False
+        self.fields["metadata"].help_text = 'JSON, e.g. {"seats": 5, "expires": "2027-01-31"}'
+        if self.instance.pk:
+            self.fields["name"].initial = self.instance.software.name
+            self.fields["category"].initial = self.instance.software.category_id
+        apply_base_field_styles(self.fields)
+        self.fields["name"].widget.attrs.update(
+            {"list": f"software-names-{asset.pk}", "autocomplete": "off", "placeholder": "Start typing..."}
+        )
+
+    def clean_name(self):
+        name = " ".join(self.cleaned_data["name"].split())
+        if not name:
+            raise forms.ValidationError("Name is required.")
+        return name
+
+    def clean_metadata(self):
+        value = self.cleaned_data.get("metadata")
+        if value in (None, ""):
+            return {}
+        if not isinstance(value, dict):
+            raise forms.ValidationError("Metadata must be a JSON object.")
+        return value
+
+    def save(self, commit=True):
+        name = self.cleaned_data["name"]
+        category = self.cleaned_data.get("category")
+        with transaction.atomic():
+            software = Software.objects.filter(name__iexact=name).first()
+            if software is None:
+                software = Software.objects.create(name=name, category=category)
+            elif category and software.category_id != category.pk:
+                # Category is a property of the catalog entry, shared by all assets
+                software.category = category
+                software.save(update_fields=["category", "updated_at"])
+            entry = super().save(commit=False)
+            entry.asset = self.asset
+            entry.software = software
+            if commit:
+                entry.save()
+        return entry
 
 
 class AssetOSFeaturesForm(forms.ModelForm):

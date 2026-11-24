@@ -1,0 +1,75 @@
+<div class="grid grid-cols-1 gap-4 text-xs md:grid-cols-4">
+  <dl class="space-y-1">
+    <div><dt class="font-semibold text-slate-700">Manufacturer / Model</dt><dd>{{ asset.manufacturer|default:"-" }} / {{ asset.model|default:"-" }}</dd></div>
+    <div><dt class="font-semibold text-slate-700">Serial number</dt><dd>{{ asset.serial_number|default:"-" }}</dd></div>
+    <div><dt class="font-semibold text-slate-700">Asset tag</dt><dd>{{ asset.asset_tag|default:"-" }}</dd></div>
+    <div><dt class="font-semibold text-slate-700">Location</dt><dd>{{ asset.location.path_label|default:"-" }}</dd></div>
+  </dl>
+  <dl class="space-y-1">
+    <div><dt class="font-semibold text-slate-700">Owner</dt><dd>{{ asset.owner.email|default:"Unassigned" }}</dd></div>
+    <div><dt class="font-semibold text-slate-700">Commissioning date</dt><dd>{{ asset.commissioning_date|default:"-" }}</dd></div>
+    <div><dt class="font-semibold text-slate-700">End of lifetime</dt><dd>{{ asset.end_of_lifetime|default:"-" }}</dd></div>
+    <div><dt class="font-semibold text-slate-700">Last seen</dt><dd>{% if asset.last_seen %}{{ asset.last_seen|date:"Y-m-d H:i" }}{% else %}-{% endif %}</dd></div>
+    <div>
+      <dt class="font-semibold text-slate-700">Last checked</dt>
+      <dd>
+        {% if asset.last_checked_at %}
+          {{ asset.last_checked_at|date:"Y-m-d H:i" }}
+          <span class="text-slate-500">({% if asset.last_checked_by %}{{ asset.last_checked_by.email }}{% else %}{{ asset.get_last_check_source_display }}{% endif %})</span>
+        {% else %}-{% endif %}
+      </dd>
+    </div>
+  </dl>
+  <dl class="space-y-1">
+    <div>
+      <dt class="font-semibold text-slate-700">Operating systems</dt>
+      <dd>
+        {% for os in os_entries %}
+          <div>{{ os.family.name_flavor }}{% if os.version %} <span class="text-slate-500">{{ os.version }}</span>{% endif %}</div>
+        {% empty %}-{% endfor %}
+      </dd>
+    </div>
+    <div>
+      <dt class="font-semibold text-slate-700">Interfaces</dt>
+      <dd>
+        {% for interface in asset.interfaces.all %}
+          <div>
+            <span class="font-medium">{{ interface.identifier }}</span>
+            {% if interface.mac_address %}<span class="text-slate-600">{{ interface.mac_address }}</span>{% endif %}
+            {% for ip in interface.ip_addresses.all %}<span class="ml-1 rounded bg-slate-200 px-1">{{ ip.address }}</span>{% endfor %}
+          </div>
+        {% empty %}-{% endfor %}
+      </dd>
+    </div>
+  </dl>
+  <dl class="space-y-1">
+    <div><dt class="font-semibold text-slate-700">Notes</dt><dd class="whitespace-pre-line">{{ asset.notes|default:"-" }}</dd></div>
+  </dl>
+</div>
+<div class="mt-3 flex flex-wrap items-center gap-2">
+  {% if can_edit %}
+    <button
+      type="button"
+      hx-get="{% url 'inventory:asset-table-row' asset.id %}?mode=edit"
+      hx-target="#asset-row-{{ asset.id }}"
+      hx-swap="outerHTML"
+      class="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+    >Edit</button>
+  {% endif %}
+  <button
+    type="button"
+    hx-post="{% url 'inventory:asset-check' asset.id %}"
+    hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
+    hx-target="#asset-row-{{ asset.id }}"
+    hx-swap="outerHTML"
+    class="rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
+    title="Confirm this asset exists"
+  >Check asset</button>
+  <a href="{% url 'inventory:asset-detail' asset.id %}" class="rounded border border-slate-300 px-3 py-1.5 text-xs hover:bg-slate-100">Open detail</a>
+  {% if can_edit %}
+    <a href="{% url 'inventory:asset-edit' asset.id %}" class="rounded border border-slate-300 px-3 py-1.5 text-xs hover:bg-slate-100">Full edit</a>
+  {% endif %}
+</div>
+<div class="mt-3 border-t border-slate-200 pt-3">
+  {% include "inventory/partials/asset_software_section.html" %}
+</div>

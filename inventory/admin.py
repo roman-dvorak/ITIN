@@ -6,6 +6,7 @@ from django.urls import reverse
 from .models import (
     Asset,
     AssetOS,
+    AssetSoftware,
     AssetTag,
     AssetTypeLifetime,
     GuestDevice,
@@ -17,6 +18,8 @@ from .models import (
     OrganizationalGroup,
     OSFamily,
     Port,
+    Software,
+    SoftwareCategory,
     TaskRun,
     UserProfile,
 )
@@ -68,14 +71,22 @@ class AssetOSInline(admin.StackedInline):
     extra = 0
 
 
+class AssetSoftwareInline(admin.TabularInline):
+    model = AssetSoftware
+    extra = 0
+    autocomplete_fields = ("software",)
+    fields = ("software", "version", "license_key", "notes", "active")
+
+
 @admin.register(Asset)
 class AssetAdmin(admin.ModelAdmin):
-    list_display = ("name", "asset_type", "status", "owner", "location", "commissioning_date")
-    list_filter = ("asset_type", "status", "location")
+    list_display = ("name", "asset_type", "status", "owner", "location", "commissioning_date", "last_checked_at")
+    list_filter = ("asset_type", "status", "location", "last_check_source")
     search_fields = ("name", "asset_tag", "serial_number")
     autocomplete_fields = ("owner", "location")
+    readonly_fields = ("last_checked_at", "last_checked_by", "last_check_source")
     filter_horizontal = ("groups", "tags")
-    inlines = [AssetOSInline]
+    inlines = [AssetOSInline, AssetSoftwareInline]
 
     def view_on_site(self, obj):
         return obj.get_absolute_url()
@@ -176,3 +187,36 @@ class GuestDeviceAdmin(admin.ModelAdmin):
     search_fields = ("device_name", "owner_name", "owner_email", "mac_address", "description", "sponsor__email")
     autocomplete_fields = ("sponsor", "approved_by", "network")
     filter_horizontal = ("groups",)
+
+
+@admin.register(SoftwareCategory)
+class SoftwareCategoryAdmin(admin.ModelAdmin):
+    list_display = ("name", "sort_order", "active")
+    list_editable = ("sort_order", "active")
+    search_fields = ("name",)
+
+
+@admin.register(Software)
+class SoftwareAdmin(admin.ModelAdmin):
+    list_display = ("name", "category", "installation_count")
+    list_filter = ("category",)
+    search_fields = ("name",)
+
+    def get_queryset(self, request):
+        from django.db.models import Count, Q
+
+        return super().get_queryset(request).annotate(
+            _installation_count=Count("installations", filter=Q(installations__active=True))
+        )
+
+    @admin.display(description="Installations", ordering="_installation_count")
+    def installation_count(self, obj):
+        return obj._installation_count
+
+
+@admin.register(AssetSoftware)
+class AssetSoftwareAdmin(admin.ModelAdmin):
+    list_display = ("software", "version", "asset", "active", "updated_at")
+    list_filter = ("software__category", "active")
+    search_fields = ("software__name", "asset__name", "version", "license_key")
+    autocomplete_fields = ("asset", "software")

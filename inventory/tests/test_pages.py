@@ -265,3 +265,323 @@ class PageRoutingTests(TestCase):
         self.assertEqual(port_response.status_code, 302)
         port.refresh_from_db()
         self.assertFalse(port.active)
+
+
+class AssetCheckTests(TestCase):
+    def setUp(self):
+        self.member = User.objects.create_user(username="check-member", email="check-member@example.local", password="x")
+        self.outsider = User.objects.create_user(username="check-outsider", email="check-out@example.local", password="x")
+        self.group = OrganizationalGroup.objects.create(name="Check Group")
+        self.group.members.add(self.member)
+        self.asset = Asset.objects.create(name="check-asset", asset_type=Asset.AssetType.COMPUTER)
+        self.asset.groups.add(self.group)
+
+    def test_member_can_check_visible_asset(self):
+        self.client.force_login(self.member)
+        response = self.client.post(f"/asset/{self.asset.pk}/check/")
+        self.assertRedirects(response, f"/asset/{self.asset.pk}/", fetch_redirect_response=False)
+        self.asset.refresh_from_db()
+        self.assertIsNotNone(self.asset.last_checked_at)
+        self.assertEqual(self.asset.last_checked_by, self.member)
+        self.assertEqual(self.asset.last_check_source, Asset.CheckSource.MANUAL)
+
+    def test_check_requires_post(self):
+        self.client.force_login(self.member)
+        response = self.client.get(f"/asset/{self.asset.pk}/check/")
+        self.assertEqual(response.status_code, 405)
+
+    def test_user_cannot_check_invisible_asset(self):
+        self.client.force_login(self.outsider)
+        response = self.client.post(f"/asset/{self.asset.pk}/check/")
+        self.assertEqual(response.status_code, 404)
+        self.asset.refresh_from_db()
+        self.assertIsNone(self.asset.last_checked_at)
+
+    def test_entra_sync_marks_asset_checked(self):
+        from inventory.tasks import _update_asset_entra_metadata
+
+        _update_asset_entra_metadata(self.asset, {"id": "entra-123", "display_name": "check-asset"})
+        self.asset.refresh_from_db()
+        self.assertIsNotNone(self.asset.last_checked_at)
+        self.assertIsNone(self.asset.last_checked_by)
+        self.assertEqual(self.asset.last_check_source, Asset.CheckSource.ENTRA)
+
+
+class AssetTableRowTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(username="row-admin", email="row-admin@example.local", password="x")
+        self.member = User.objects.create_user(username="row-member", email="row-member@example.local", password="x")
+        self.outsider = User.objects.create_user(username="row-out", email="row-out@example.local", password="x")
+        self.group = OrganizationalGroup.objects.create(name="Row Group")
+        self.group.admins.add(self.admin)
+        self.group.members.add(self.member)
+        self.asset = Asset.objects.create(name="row-asset", asset_type=Asset.AssetType.COMPUTER, manufacturer="Dell")
+        self.asset.groups.add(self.group)
+        self.url = f"/asset/{self.asset.pk}/row/"
+
+    def _post_data(self, **overrides):
+        prefix = f"row-{self.asset.pk}"
+        data = {
+            f"{prefix}-name": "row-asset-renamed",
+            f"{prefix}-asset_type": Asset.AssetType.NOTEBOOK,
+            f"{prefix}-status": Asset.Status.ACTIVE,
+            f"{prefix}-manufacturer": "Lenovo",
+        }
+        data.update(overrides)
+        return data
+
+    def test_asset_list_renders_expand_toggle(self):
+        self.client.force_login(self.member)
+        response = self.client.get("/asset/")
+        self.assertContains(response, f'id="asset-row-{self.asset.pk}"')
+        self.assertContains(response, f"{self.url}?mode=view")
+
+    def test_expanded_row_shows_details_and_edit_for_admin(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(f"{self.url}?mode=view")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Dell")
+        self.assertContains(response, f"{self.url}?mode=edit")
+
+    def test_expanded_row_hides_edit_for_member(self):
+        self.client.force_login(self.member)
+        response = self.client.get(f"{self.url}?mode=view")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, f"{self.url}?mode=edit")
+
+    def test_member_cannot_open_edit_form_or_save(self):
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(f"{self.url}?mode=edit").status_code, 403)
+        self.assertEqual(self.client.post(self.url, self._post_data()).status_code, 403)
+        self.asset.refresh_from_db()
+        self.assertEqual(self.asset.name, "row-asset")
+
+    def test_outsider_gets_404(self):
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.client.get(f"{self.url}?mode=view").status_code, 404)
+
+    def test_admin_can_save_inline_edit(self):
+        self.client.force_login(self.admin)
+        response = self.client.post(self.url, self._post_data())
+        self.assertEqual(response.status_code, 200)
+        self.asset.refresh_from_db()
+        self.assertEqual(self.asset.name, "row-asset-renamed")
+        self.assertEqual(self.asset.manufacturer, "Lenovo")
+        self.assertEqual(self.asset.asset_type, Asset.AssetType.NOTEBOOK)
+        # groups are not part of the inline form and must be preserved
+        self.assertEqual(list(self.asset.groups.all()), [self.group])
+        self.assertContains(response, f"{self.url}?mode=edit")
+
+    def test_invalid_inline_edit_returns_form_with_errors(self):
+        self.client.force_login(self.admin)
+        prefix = f"row-{self.asset.pk}"
+        response = self.client.post(self.url, self._post_data(**{f"{prefix}-status": "BOGUS"}))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "text-red-600")
+        self.asset.refresh_from_db()
+        self.assertEqual(self.asset.name, "row-asset")
+
+    def test_htmx_check_returns_row(self):
+        self.client.force_login(self.member)
+        response = self.client.post(f"/asset/{self.asset.pk}/check/", HTTP_HX_REQUEST="true")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, f'id="asset-row-{self.asset.pk}"')
+        self.asset.refresh_from_db()
+        self.assertEqual(self.asset.last_checked_by, self.member)
+
+
+class AssetQuickEditDefaultInterfaceTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(username="iface-admin", email="iface-admin@example.local", password="x")
+        self.group = OrganizationalGroup.objects.create(name="Iface Group")
+        self.group.admins.add(self.admin)
+        # COMPUTER assets get a default "lan" interface from the post_save signal
+        self.asset = Asset.objects.create(name="iface-asset", asset_type=Asset.AssetType.COMPUTER)
+        self.asset.groups.add(self.group)
+        self.url = f"/asset/{self.asset.pk}/row/"
+        self.prefix = f"row-{self.asset.pk}"
+        self.client.force_login(self.admin)
+
+    def _post(self, **extra):
+        data = {
+            f"{self.prefix}-name": self.asset.name,
+            f"{self.prefix}-asset_type": self.asset.asset_type,
+            f"{self.prefix}-status": Asset.Status.ACTIVE,
+        }
+        data.update({f"{self.prefix}-{key}": value for key, value in extra.items()})
+        return self.client.post(self.url, data)
+
+    def test_edit_form_contains_default_interface_fields(self):
+        response = self.client.get(f"{self.url}?mode=edit")
+        self.assertContains(response, f'name="{self.prefix}-ethernet_mac"')
+        self.assertContains(response, f'name="{self.prefix}-wifi_mac"')
+
+    def test_sets_mac_on_existing_ethernet_and_creates_wifi(self):
+        response = self._post(ethernet_mac="AA-BB-CC-DD-EE-01", wifi_mac="aa:bb:cc:dd:ee:02")
+        self.assertEqual(response.status_code, 200)
+        lan = NetworkInterface.objects.get(asset=self.asset, identifier="lan")
+        self.assertEqual(lan.mac_address, "aa:bb:cc:dd:ee:01")
+        wifi = NetworkInterface.objects.get(asset=self.asset, identifier="wifi")
+        self.assertEqual(wifi.mac_address, "aa:bb:cc:dd:ee:02")
+        self.assertEqual(wifi.port.port_kind, Port.PortKind.WIFI)
+        self.assertEqual(self.asset.interfaces.count(), 2)
+
+    def test_clearing_mac_keeps_interface(self):
+        self._post(ethernet_mac="aa:bb:cc:dd:ee:01")
+        self._post(ethernet_mac="")
+        lan = NetworkInterface.objects.get(asset=self.asset, identifier="lan")
+        self.assertIsNone(lan.mac_address)
+        self.assertTrue(lan.active)
+
+    def test_empty_wifi_does_not_create_interface(self):
+        self._post(ethernet_mac="", wifi_mac="")
+        self.assertFalse(NetworkInterface.objects.filter(asset=self.asset, identifier="wifi").exists())
+
+    def test_duplicate_mac_is_rejected(self):
+        other = Asset.objects.create(name="other", asset_type=Asset.AssetType.DEVICE)
+        NetworkInterface.objects.create(asset=other, identifier="eth0", mac_address="aa:bb:cc:dd:ee:09")
+        response = self._post(ethernet_mac="aa:bb:cc:dd:ee:09")
+        self.assertContains(response, "already used by other:eth0")
+        lan = NetworkInterface.objects.get(asset=self.asset, identifier="lan")
+        self.assertIsNone(lan.mac_address)
+
+    def test_same_mac_for_both_is_rejected(self):
+        response = self._post(ethernet_mac="aa:bb:cc:dd:ee:01", wifi_mac="aa:bb:cc:dd:ee:01")
+        self.assertContains(response, "must differ")
+
+    def test_unchanged_mac_does_not_revoke_approval(self):
+        from inventory.models import NetworkApprovalRequest
+
+        self._post(ethernet_mac="aa:bb:cc:dd:ee:01")
+        approval = NetworkApprovalRequest.objects.create(
+            asset=self.asset,
+            requested_by=self.admin,
+            status=NetworkApprovalRequest.Status.APPROVED,
+        )
+        self._post(ethernet_mac="aa:bb:cc:dd:ee:01", notes="only notes changed")
+        approval.refresh_from_db()
+        self.assertEqual(approval.status, NetworkApprovalRequest.Status.APPROVED)
+
+
+class AssetSoftwareTests(TestCase):
+    def setUp(self):
+        from inventory.models import SoftwareCategory
+
+        self.admin = User.objects.create_user(username="sw-admin", email="sw-admin@example.local", password="x")
+        self.member = User.objects.create_user(username="sw-member", email="sw-member@example.local", password="x")
+        self.outsider = User.objects.create_user(username="sw-out", email="sw-out@example.local", password="x")
+        self.group = OrganizationalGroup.objects.create(name="SW Group")
+        self.group.admins.add(self.admin)
+        self.group.members.add(self.member)
+        self.asset = Asset.objects.create(name="sw-asset", asset_type=Asset.AssetType.DEVICE)
+        self.asset.groups.add(self.group)
+        self.other_asset = Asset.objects.create(name="sw-other", asset_type=Asset.AssetType.DEVICE)
+        self.other_asset.groups.add(self.group)
+        self.antivirus, _ = SoftwareCategory.objects.get_or_create(name="Antivirus")
+        self.office, _ = SoftwareCategory.objects.get_or_create(name="Office suite")
+        self.url = f"/asset/{self.asset.pk}/software/"
+        self.prefix = f"sw-{self.asset.pk}"
+
+    def _data(self, **values):
+        return {f"{self.prefix}-{key}": value for key, value in values.items()}
+
+    def test_admin_adds_software_and_catalog_entry_is_created(self):
+        from inventory.models import AssetSoftware, Software
+
+        self.client.force_login(self.admin)
+        response = self.client.post(
+            self.url,
+            self._data(name="  ESET   Endpoint ", category=self.antivirus.pk, version="11.0",
+                       license_key="ABC-123", notes="renewed", metadata='{"seats": 5}'),
+        )
+        self.assertEqual(response.status_code, 200)
+        entry = AssetSoftware.objects.get(asset=self.asset)
+        self.assertEqual(entry.software.name, "ESET Endpoint")
+        self.assertEqual(entry.software.category, self.antivirus)
+        self.assertEqual(entry.version, "11.0")
+        self.assertEqual(entry.license_key, "ABC-123")
+        self.assertEqual(entry.metadata, {"seats": 5})
+        self.assertEqual(Software.objects.count(), 1)
+        self.assertContains(response, "ESET Endpoint")
+
+    def test_existing_name_reuses_catalog_case_insensitively(self):
+        from inventory.models import Software
+
+        self.client.force_login(self.admin)
+        self.client.post(self.url, self._data(name="LibreOffice", category=self.office.pk))
+        self.client.post(
+            f"/asset/{self.other_asset.pk}/software/",
+            {f"sw-{self.other_asset.pk}-name": "libreoffice", f"sw-{self.other_asset.pk}-version": "24.8"},
+        )
+        self.assertEqual(Software.objects.count(), 1)
+        software = Software.objects.get()
+        self.assertEqual(software.installations.count(), 2)
+        # empty category keeps the catalog category
+        self.assertEqual(software.category, self.office)
+
+    def test_name_suggestions_come_from_catalog(self):
+        from inventory.models import Software
+
+        Software.objects.create(name="Adobe Acrobat Reader")
+        self.client.force_login(self.admin)
+        response = self.client.get(f"{self.url}?mode=add")
+        self.assertContains(response, f'list="software-names-{self.asset.pk}"')
+        self.assertContains(response, '<option value="Adobe Acrobat Reader">')
+
+    def test_invalid_metadata_returns_form_with_error(self):
+        from inventory.models import AssetSoftware
+
+        self.client.force_login(self.admin)
+        response = self.client.post(self.url, self._data(name="Firefox", metadata="[1, 2]"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Metadata must be a JSON object.")
+        self.assertFalse(AssetSoftware.objects.exists())
+
+    def test_edit_and_remove_entry(self):
+        from inventory.models import AssetSoftware
+
+        self.client.force_login(self.admin)
+        self.client.post(self.url, self._data(name="7-Zip", version="23"))
+        entry = AssetSoftware.objects.get()
+        entry_url = f"{self.url}{entry.pk}/"
+        self.assertContains(self.client.get(f"{entry_url}?mode=edit"), 'value="7-Zip"')
+        self.client.post(entry_url, self._data(name="7-Zip", version="24.08"))
+        entry.refresh_from_db()
+        self.assertEqual(entry.version, "24.08")
+        response = self.client.post(f"{entry_url}?action=remove")
+        self.assertEqual(response.status_code, 200)
+        entry.refresh_from_db()
+        self.assertFalse(entry.active)  # deactivated, not deleted
+        self.assertContains(response, "No software recorded.")
+
+    def test_member_can_view_but_not_modify(self):
+        from inventory.models import AssetSoftware, Software
+
+        entry = AssetSoftware.objects.create(
+            asset=self.asset, software=Software.objects.create(name="Zoom"), license_key="SECRET-KEY"
+        )
+        self.client.force_login(self.member)
+        response = self.client.get(self.url)
+        self.assertContains(response, "Zoom")
+        self.assertNotContains(response, "SECRET-KEY")
+        self.assertNotContains(response, "Add software")
+        self.assertEqual(self.client.get(f"{self.url}?mode=add").status_code, 403)
+        self.assertEqual(self.client.post(self.url, self._data(name="Teams")).status_code, 403)
+        self.assertEqual(self.client.post(f"{self.url}{entry.pk}/?action=remove").status_code, 403)
+
+    def test_outsider_gets_404(self):
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.client.get(self.url).status_code, 404)
+
+    def test_entry_of_other_asset_is_not_reachable(self):
+        from inventory.models import AssetSoftware, Software
+
+        entry = AssetSoftware.objects.create(asset=self.other_asset, software=Software.objects.create(name="Chrome"))
+        self.client.force_login(self.admin)
+        response = self.client.post(f"{self.url}{entry.pk}/?action=remove")
+        self.assertEqual(response.status_code, 404)
+
+    def test_expanded_row_and_detail_page_show_software_section(self):
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(f"/asset/{self.asset.pk}/row/?mode=view"), f'id="asset-software-{self.asset.pk}"')
+        self.assertContains(self.client.get(f"/asset/{self.asset.pk}/"), f'id="asset-software-{self.asset.pk}"')

@@ -313,6 +313,9 @@ def _update_asset_entra_metadata(asset, entra_data: dict, deep_update: bool = Fa
             asset.metadata["entra_id"] = entra_data["id"]
         
         update_fields = ["metadata"]
+
+        # Device is registered in Entra -> its existence is confirmed
+        update_fields += asset.mark_checked(source=Asset.CheckSource.ENTRA, save=False)
         
         # Try to assign owner based on physical_ids USER-GID if not already assigned
         if not asset.owner and "physical_ids" in entra_data:
@@ -649,10 +652,8 @@ async def _sync_devices_from_o365_async(dry_run: bool = False, deep_update: bool
 
         if not_matched:
             print(f"\nDevices not found in local database:")
-            for name, eid in not_matched[:50]:  # Limit to first 50
+            for name, eid in not_matched:
                 print(f"  - {name}  \"entra_id\": \"{eid}\"")
-            if len(not_matched) > 50:
-                print(f"  ... and {len(not_matched) - 50} more")
         
         logger.info(
             f"Device synchronization completed: "

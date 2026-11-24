@@ -8,6 +8,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import Q
+from django.db.models.functions import Lower
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 from django.urls import reverse
@@ -190,6 +191,10 @@ class Asset(TimeStampedModel):
         DISCARDED = "DISCARDED", "Discarded"
         LOST = "LOST", "Lost"
 
+    class CheckSource(models.TextChoices):
+        MANUAL = "MANUAL", "Manual check"
+        ENTRA = "ENTRA", "Microsoft Entra sync"
+
     name = models.CharField(max_length=200, blank=True)
     asset_type = models.CharField(
         max_length=20,
@@ -220,6 +225,21 @@ class Asset(TimeStampedModel):
     metadata = models.JSONField(default=dict, blank=True)
     commissioning_date = models.DateField(null=True, blank=True, verbose_name="Commissioning date")
     last_seen = models.DateTimeField(null=True, blank=True, verbose_name="Last seen")
+    last_checked_at = models.DateTimeField(null=True, blank=True, verbose_name="Last checked")
+    last_checked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="checked_assets",
+        null=True,
+        blank=True,
+        verbose_name="Last checked by",
+    )
+    last_check_source = models.CharField(
+        max_length=20,
+        choices=CheckSource.choices,
+        blank=True,
+        verbose_name="Last check source",
+    )
     tags = models.ManyToManyField("AssetTag", related_name="assets", blank=True)
     lifetime_override_months = models.PositiveIntegerField(
         null=True, blank=True, verbose_name="Lifetime override (months)"
@@ -233,6 +253,16 @@ class Asset(TimeStampedModel):
 
     def get_absolute_url(self):
         return reverse("inventory:asset-detail", args=[self.pk])
+
+    def mark_checked(self, *, user=None, source=None, save=True):
+        """Record that the asset was confirmed to exist (manual check or Entra sync)."""
+        self.last_checked_at = timezone.now()
+        self.last_checked_by = user if user is not None and user.is_authenticated else None
+        self.last_check_source = source or self.CheckSource.MANUAL
+        fields = ["last_checked_at", "last_checked_by", "last_check_source"]
+        if save:
+            self.save(update_fields=[*fields, "updated_at"])
+        return fields
 
     @property
     def asset_os(self):
@@ -606,6 +636,66 @@ class NetworkApprovalRequest(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"Approval #{self.pk} for {self.asset} ({self.status})"
+
+
+class SoftwareCategory(models.Model):
+    """Configurable software category (antivirus, office suite, PDF, ...)."""
+
+    name = models.CharField(max_length=100, unique=True)
+    description = models.TextField(blank=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ("sort_order", "name")
+        verbose_name_plural = "software categories"
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Software(TimeStampedModel):
+    """Software catalog; grows automatically as software is recorded on assets."""
+
+    name = models.CharField(max_length=200)
+    category = models.ForeignKey(
+        SoftwareCategory,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="software",
+    )
+
+    class Meta:
+        ordering = ("name",)
+        verbose_name_plural = "software"
+        constraints = [models.UniqueConstraint(Lower("name"), name="uniq_software_name_ci")]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class AssetSoftware(TimeStampedModel):
+    """Software installed on an asset, with version, license and free-form details."""
+
+    asset = models.ForeignKey(Asset, on_delete=models.CASCADE, related_name="software_entries")
+    software = models.ForeignKey(Software, on_delete=models.PROTECT, related_name="installations")
+    version = models.CharField(max_length=100, blank=True)
+    license_key = models.CharField(max_length=255, blank=True, verbose_name="License key / number")
+    notes = models.TextField(blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    active = models.BooleanField(default=True)
+
+    history = HistoricalRecords()
+
+    class Meta:
+        ordering = ("software__name", "id")
+        verbose_name = "installed software"
+        verbose_name_plural = "installed software"
+
+    def __str__(self) -> str:
+        version = f" {self.version}" if self.version else ""
+        return f"{self.asset}: {self.software}{version}"
 
 
 class TaskRun(models.Model):

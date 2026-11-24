@@ -16,6 +16,8 @@ from django.views.generic import DetailView, ListView, TemplateView
 from .access import can_edit_asset, visible_assets_for_user, visible_locations_for_user
 from .forms import (
     AssetEditForm,
+    AssetQuickEditForm,
+    AssetSoftwareForm,
     AssetOSFeaturesForm,
     GuestSelfRegistrationForm,
     NetworkApprovalActionForm,
@@ -37,6 +39,7 @@ from .models import (
     OSFamily,
     Location,
     Port,
+    Software,
     TaskRun,
 )
 
@@ -350,6 +353,105 @@ class HomeView(LoginRequiredMixin, TemplateView):
         return context
 
 
+def annotate_asset_for_table(asset, *, today=None, now=None):
+    """Attach computed display attributes used by the asset table row partial."""
+    from datetime import date
+
+    today = today or date.today()
+    now = now or timezone.now()
+    mac_addresses = [interface.mac_address for interface in asset.interfaces.all() if interface.mac_address]
+    asset.mac_preview = mac_addresses[:2]
+    asset.mac_extra_count = max(len(mac_addresses) - 2, 0)
+    os_labels = []
+    asset.os_unsupported = False
+    for os_entry in asset.os_entries.all():
+        label = os_entry.family.name_flavor
+        if os_entry.version:
+            label = f"{label} {os_entry.version}"
+        os_labels.append(label)
+        if os_entry.family.support_status == OSFamily.SupportStatus.UNSUPPORTED:
+            asset.os_unsupported = True
+    asset.os_display = ", ".join(os_labels)
+
+    # Calculate lifecycle percentage
+    asset.lifecycle_percentage = None
+    asset.lifecycle_dashoffset = None
+    asset.lifecycle_color = "#10b981"  # green
+    if asset.commissioning_date and asset.effective_lifetime_months:
+        end_of_lifetime = asset.end_of_lifetime
+        if end_of_lifetime and end_of_lifetime <= today:
+            asset.lifecycle_percentage = 100
+        elif asset.commissioning_date >= today:
+            asset.lifecycle_percentage = 0
+        else:
+            total_days = (end_of_lifetime - asset.commissioning_date).days if end_of_lifetime else (asset.effective_lifetime_months * 30)
+            days_passed = (today - asset.commissioning_date).days
+            asset.lifecycle_percentage = min(100, int((days_passed / total_days) * 100)) if total_days > 0 else 0
+
+        # Calculate SVG circle stroke-dashoffset (circumference = 2 * π * r = 2 * π * 8 ≈ 50.27)
+        if asset.lifecycle_percentage is not None:
+            circumference = 50.27
+            progress = (asset.lifecycle_percentage / 100) * circumference
+            asset.lifecycle_dashoffset = circumference - progress
+
+            # Set color based on percentage
+            if asset.lifecycle_percentage > 80:
+                asset.lifecycle_color = "#ef4444"  # red
+            elif asset.lifecycle_percentage > 60:
+                asset.lifecycle_color = "#f59e0b"  # orange
+
+    # Calculate activity status based on last_seen
+    if asset.last_seen:
+        time_since_seen = now - asset.last_seen
+        if time_since_seen.days <= 7:
+            asset.activity_status = "This week"
+            asset.activity_color = "#10b981"  # green
+        elif time_since_seen.days <= 30:
+            asset.activity_status = "Month"
+            asset.activity_color = "#f59e0b"  # orange
+        elif time_since_seen.days <= 90:
+            asset.activity_status = "3 months"
+            asset.activity_color = "#ef4444"  # red
+        else:
+            asset.activity_status = "Inactive"
+            asset.activity_color = "#6b7280"  # gray
+    else:
+        asset.activity_status = "Unknown"
+        asset.activity_color = "#9ca3af"  # light gray
+
+    # Approval status badge
+    approvals = list(asset.approval_requests.all())
+    if approvals:
+        latest = approvals[0]
+        asset.approval_status_display = latest.status
+        color_map = {
+            "APPROVED": "emerald",
+            "PENDING": "amber",
+            "REJECTED": "red",
+            "REVOKED": "slate",
+        }
+        asset.approval_color = color_map.get(latest.status, "slate")
+    else:
+        asset.approval_status_display = None
+        asset.approval_color = None
+    return asset
+
+
+def software_section_context(user, asset, *, form=None, editing_id=None, adding=False):
+    """Context for partials/asset_software_section.html."""
+    return {
+        "asset": asset,
+        "software_entries": list(
+            asset.software_entries.filter(active=True).select_related("software__category")
+        ),
+        "software_can_edit": can_edit_asset(user, asset),
+        "software_form": form,
+        "software_editing_id": editing_id,
+        "software_adding": adding,
+        "software_names": list(Software.objects.values_list("name", flat=True)),
+    }
+
+
 class AssetListView(LoginRequiredMixin, ListView):
     model = Asset
     template_name = "inventory/asset_list.html"
@@ -379,81 +481,7 @@ class AssetListView(LoginRequiredMixin, ListView):
         now = timezone.now()
         
         for asset in assets_for_table:
-            mac_addresses = [interface.mac_address for interface in asset.interfaces.all() if interface.mac_address]
-            asset.mac_preview = mac_addresses[:2]
-            asset.mac_extra_count = max(len(mac_addresses) - 2, 0)
-            os_labels = []
-            asset.os_unsupported = False
-            for os_entry in asset.os_entries.all():
-                label = os_entry.family.name_flavor
-                if os_entry.version:
-                    label = f"{label} {os_entry.version}"
-                os_labels.append(label)
-                if os_entry.family.support_status == OSFamily.SupportStatus.UNSUPPORTED:
-                    asset.os_unsupported = True
-            asset.os_display = ", ".join(os_labels)
-            
-            # Calculate lifecycle percentage
-            asset.lifecycle_percentage = None
-            asset.lifecycle_dashoffset = None
-            asset.lifecycle_color = "#10b981"  # green
-            if asset.commissioning_date and asset.effective_lifetime_months:
-                end_of_lifetime = asset.end_of_lifetime
-                if end_of_lifetime and end_of_lifetime <= today:
-                    asset.lifecycle_percentage = 100
-                elif asset.commissioning_date >= today:
-                    asset.lifecycle_percentage = 0
-                else:
-                    total_days = (end_of_lifetime - asset.commissioning_date).days if end_of_lifetime else (asset.effective_lifetime_months * 30)
-                    days_passed = (today - asset.commissioning_date).days
-                    asset.lifecycle_percentage = min(100, int((days_passed / total_days) * 100)) if total_days > 0 else 0
-                
-                # Calculate SVG circle stroke-dashoffset (circumference = 2 * π * r = 2 * π * 8 ≈ 50.27)
-                if asset.lifecycle_percentage is not None:
-                    circumference = 50.27
-                    progress = (asset.lifecycle_percentage / 100) * circumference
-                    asset.lifecycle_dashoffset = circumference - progress
-                    
-                    # Set color based on percentage
-                    if asset.lifecycle_percentage > 80:
-                        asset.lifecycle_color = "#ef4444"  # red
-                    elif asset.lifecycle_percentage > 60:
-                        asset.lifecycle_color = "#f59e0b"  # orange
-            
-            # Calculate activity status based on last_seen
-            if asset.last_seen:
-                time_since_seen = now - asset.last_seen
-                if time_since_seen.days <= 7:
-                    asset.activity_status = "This week"
-                    asset.activity_color = "#10b981"  # green
-                elif time_since_seen.days <= 30:
-                    asset.activity_status = "Month"
-                    asset.activity_color = "#f59e0b"  # orange
-                elif time_since_seen.days <= 90:
-                    asset.activity_status = "3 months"
-                    asset.activity_color = "#ef4444"  # red
-                else:
-                    asset.activity_status = "Inactive"
-                    asset.activity_color = "#6b7280"  # gray
-            else:
-                asset.activity_status = "Unknown"
-                asset.activity_color = "#9ca3af"  # light gray
-
-            # Approval status badge
-            approvals = list(asset.approval_requests.all())
-            if approvals:
-                latest = approvals[0]
-                asset.approval_status_display = latest.status
-                color_map = {
-                    "APPROVED": "emerald",
-                    "PENDING": "amber",
-                    "REJECTED": "red",
-                    "REVOKED": "slate",
-                }
-                asset.approval_color = color_map.get(latest.status, "slate")
-            else:
-                asset.approval_status_display = None
-                asset.approval_color = None
+            annotate_asset_for_table(asset, today=today, now=now)
 
         owners = User.objects.filter(owned_assets__in=filtered_queryset).distinct().order_by("email")
         groups = OrganizationalGroup.objects.filter(assets__in=filtered_queryset).distinct().order_by("name")
@@ -675,7 +703,7 @@ class AssetDetailView(LoginRequiredMixin, DetailView):
     def get_queryset(self):
         return (
             visible_assets_for_user(self.request.user)
-            .select_related("owner", "location", "location__parent")
+            .select_related("owner", "location", "location__parent", "last_checked_by")
             .prefetch_related(
                 "groups",
                 "os_entries__family",
@@ -693,6 +721,7 @@ class AssetDetailView(LoginRequiredMixin, DetailView):
         context["history"] = asset.history.all()[:50]
         context["current_approval_status"] = asset.current_approval_status
         context["latest_approval"] = asset.approval_requests.first()
+        context.update(software_section_context(self.request.user, asset))
         return context
 
 
@@ -1211,6 +1240,127 @@ class AssetQuickPortInterfaceView(LoginRequiredMixin, View):
             for field, errors in form.errors.items():
                 messages.error(request, f"{field}: {' '.join(errors)}")
         return redirect("inventory:asset-edit", pk=asset.pk)
+
+
+class AssetTableRowView(LoginRequiredMixin, View):
+    """HTMX endpoint rendering one asset table row group (<tbody>).
+
+    GET ?mode=collapsed|view|edit returns the row in the requested state,
+    POST saves the inline edit form and returns the expanded row.
+    """
+
+    template_name = "inventory/partials/asset_table_row.html"
+    modes = ("collapsed", "view", "edit")
+
+    def get_asset(self, request, pk):
+        queryset = with_asset_table_related(visible_assets_for_user(request.user)).select_related("last_checked_by")
+        return annotate_asset_for_table(get_object_or_404(queryset, pk=pk))
+
+    def render_row(self, request, asset, *, mode, form=None):
+        can_edit = can_edit_asset(request.user, asset)
+        if mode == "edit" and form is None:
+            form = AssetQuickEditForm(instance=asset, user=request.user, prefix=f"row-{asset.pk}")
+        context = {
+            "asset": asset,
+            "mode": mode,
+            "can_edit": can_edit,
+            "form": form,
+            "os_entries": list(asset.os_entries.all()),
+        }
+        if mode == "view":
+            context.update(software_section_context(request.user, asset))
+        return render(request, self.template_name, context)
+
+    def get(self, request, pk):
+        mode = request.GET.get("mode", "view")
+        if mode not in self.modes:
+            mode = "view"
+        asset = self.get_asset(request, pk)
+        if mode == "edit" and not can_edit_asset(request.user, asset):
+            raise PermissionDenied("Missing edit permission for this asset.")
+        return self.render_row(request, asset, mode=mode)
+
+    def post(self, request, pk):
+        asset = self.get_asset(request, pk)
+        if not can_edit_asset(request.user, asset):
+            raise PermissionDenied("Missing edit permission for this asset.")
+        form = AssetQuickEditForm(request.POST, instance=asset, user=request.user, prefix=f"row-{asset.pk}")
+        if not form.is_valid():
+            # 200 so HTMX swaps the form back in with validation errors
+            return self.render_row(request, asset, mode="edit", form=form)
+        form.save()
+        return self.render_row(request, self.get_asset(request, pk), mode="view")
+
+
+class AssetSoftwareView(LoginRequiredMixin, View):
+    """HTMX endpoint for the software section of an asset.
+
+    GET  /asset/<pk>/software/?mode=list|add      -> section
+    POST /asset/<pk>/software/                     -> create entry
+    GET  /asset/<pk>/software/<sid>/?mode=edit     -> section with entry form
+    POST /asset/<pk>/software/<sid>/               -> update entry
+    POST /asset/<pk>/software/<sid>/?action=remove -> deactivate entry
+    """
+
+    template_name = "inventory/partials/asset_software_section.html"
+
+    def get_asset(self, request, pk, *, require_edit=False):
+        asset = get_object_or_404(visible_assets_for_user(request.user), pk=pk)
+        if require_edit and not can_edit_asset(request.user, asset):
+            raise PermissionDenied("Missing edit permission for this asset.")
+        return asset
+
+    def get_entry(self, asset, sid):
+        return get_object_or_404(asset.software_entries.filter(active=True), pk=sid)
+
+    def render_section(self, request, asset, *, form=None, editing_id=None, adding=False):
+        return render(request, self.template_name, software_section_context(
+            request.user, asset, form=form, editing_id=editing_id, adding=adding
+        ))
+
+    def get(self, request, pk, sid=None):
+        mode = request.GET.get("mode", "list")
+        if mode not in ("add", "edit"):
+            return self.render_section(request, self.get_asset(request, pk))
+        asset = self.get_asset(request, pk, require_edit=True)
+        if mode == "edit" and sid is not None:
+            entry = self.get_entry(asset, sid)
+            return self.render_section(
+                request, asset, form=AssetSoftwareForm(instance=entry, asset=asset, prefix=f"sw-{asset.pk}"),
+                editing_id=entry.pk,
+            )
+        return self.render_section(
+            request, asset, form=AssetSoftwareForm(asset=asset, prefix=f"sw-{asset.pk}"), adding=True
+        )
+
+    def post(self, request, pk, sid=None):
+        asset = self.get_asset(request, pk, require_edit=True)
+        entry = self.get_entry(asset, sid) if sid is not None else None
+        if entry is not None and request.GET.get("action") == "remove":
+            entry.active = False
+            entry.save(update_fields=["active", "updated_at"])
+            return self.render_section(request, asset)
+        form = AssetSoftwareForm(request.POST, instance=entry, asset=asset, prefix=f"sw-{asset.pk}")
+        if not form.is_valid():
+            # 200 so HTMX swaps the form back in with validation errors
+            return self.render_section(
+                request, asset, form=form, editing_id=entry.pk if entry else None, adding=entry is None
+            )
+        form.save()
+        return self.render_section(request, asset)
+
+
+class AssetCheckView(LoginRequiredMixin, View):
+    """Confirm the asset physically exists; records last check time and user."""
+
+    def post(self, request, pk):
+        asset = get_object_or_404(visible_assets_for_user(request.user), pk=pk)
+        asset.mark_checked(user=request.user, source=Asset.CheckSource.MANUAL)
+        if request.headers.get("HX-Request"):
+            row_view = AssetTableRowView()
+            return row_view.render_row(request, row_view.get_asset(request, pk), mode="view")
+        messages.success(request, f"Asset {asset.name or asset.pk} marked as checked.")
+        return redirect("inventory:asset-detail", pk=asset.pk)
 
 
 class AssetApprovalRequestView(LoginRequiredMixin, View):

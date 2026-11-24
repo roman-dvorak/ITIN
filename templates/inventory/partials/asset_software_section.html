@@ -1,0 +1,95 @@
+{% load inventory_extras %}
+{# Software section of an asset; swapped as a whole by HTMX (outerHTML). #}
+<div id="asset-software-{{ asset.id }}" class="text-xs">
+  <div class="mb-2 flex items-center justify-between gap-2">
+    <h3 class="text-sm font-semibold text-slate-700">Software</h3>
+    {% if software_can_edit and not software_adding and not software_editing_id %}
+      <button
+        type="button"
+        hx-get="{% url 'inventory:asset-software' asset.id %}?mode=add"
+        hx-target="#asset-software-{{ asset.id }}"
+        hx-swap="outerHTML"
+        class="rounded border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-100"
+      >Add software</button>
+    {% endif %}
+  </div>
+
+  {% if software_adding %}
+    {% url 'inventory:asset-software' asset.id as software_action %}
+    {% include "inventory/partials/asset_software_form.html" with form=software_form action=software_action %}
+  {% endif %}
+
+  {% if software_entries %}
+    <table class="min-w-full divide-y divide-slate-200 rounded border border-slate-200 bg-white">
+      <thead class="bg-slate-50">
+        <tr>
+          <th class="px-2 py-1 text-left font-medium text-slate-600">Name</th>
+          <th class="px-2 py-1 text-left font-medium text-slate-600">Category</th>
+          <th class="px-2 py-1 text-left font-medium text-slate-600">Version</th>
+          {% if software_can_edit %}<th class="px-2 py-1 text-left font-medium text-slate-600">License</th>{% endif %}
+          <th class="px-2 py-1 text-left font-medium text-slate-600">Notes</th>
+          <th class="px-2 py-1"></th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100">
+        {% for entry in software_entries %}
+          {% if entry.id == software_editing_id %}
+            <tr>
+              <td colspan="6" class="p-2">
+                {% url 'inventory:asset-software-entry' asset.id entry.id as software_action %}
+                {% include "inventory/partials/asset_software_form.html" with form=software_form action=software_action %}
+              </td>
+            </tr>
+          {% else %}
+            <tr class="align-top">
+              <td class="px-2 py-1 font-medium text-slate-900">{{ entry.software.name }}</td>
+              <td class="px-2 py-1">
+                {% if entry.software.category %}
+                  <span class="rounded bg-violet-100 px-1.5 py-0.5 text-violet-800">{{ entry.software.category.name }}</span>
+                {% else %}<span class="text-slate-400">-</span>{% endif %}
+              </td>
+              <td class="px-2 py-1">{{ entry.version|default:"-" }}</td>
+              {% if software_can_edit %}<td class="px-2 py-1 font-mono">{{ entry.license_key|default:"-" }}</td>{% endif %}
+              <td class="px-2 py-1">
+                {% if entry.notes %}<div class="whitespace-pre-line">{{ entry.notes }}</div>{% endif %}
+                {% if entry.metadata %}
+                  <details class="mt-0.5">
+                    <summary class="cursor-pointer text-slate-500">Metadata</summary>
+                    <pre class="mt-1 overflow-x-auto rounded bg-slate-900 p-2 text-[11px] text-slate-100">{{ entry.metadata|pretty_json }}</pre>
+                  </details>
+                {% endif %}
+                {% if not entry.notes and not entry.metadata %}<span class="text-slate-400">-</span>{% endif %}
+              </td>
+              <td class="whitespace-nowrap px-2 py-1 text-right">
+                {% if software_can_edit and not software_adding and not software_editing_id %}
+                  <button
+                    type="button"
+                    hx-get="{% url 'inventory:asset-software-entry' asset.id entry.id %}?mode=edit"
+                    hx-target="#asset-software-{{ asset.id }}"
+                    hx-swap="outerHTML"
+                    class="rounded border border-slate-300 px-2 py-0.5 hover:bg-slate-100"
+                  >Edit</button>
+                  <button
+                    type="button"
+                    hx-post="{% url 'inventory:asset-software-entry' asset.id entry.id %}?action=remove"
+                    hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
+                    hx-confirm="Remove {{ entry.software.name }} from this asset?"
+                    hx-target="#asset-software-{{ asset.id }}"
+                    hx-swap="outerHTML"
+                    class="rounded border border-red-200 px-2 py-0.5 text-red-700 hover:bg-red-50"
+                  >Remove</button>
+                {% endif %}
+              </td>
+            </tr>
+          {% endif %}
+        {% endfor %}
+      </tbody>
+    </table>
+  {% elif not software_adding %}
+    <p class="text-slate-500">No software recorded.</p>
+  {% endif %}
+
+  <datalist id="software-names-{{ asset.id }}">
+    {% for name in software_names %}<option value="{{ name }}"></option>{% endfor %}
+  </datalist>
+</div>
