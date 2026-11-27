@@ -36,3 +36,10 @@ db.sqlite3-journal
 Thumbs.db
 .codex
 .claude
+
+# Working files of reimport_groups_api.py (contain production data)
+reimport_snapshot.json
+reimport_plan.json
+reimport_plan.md
+reimport_state.json
+reimport_delete_log.json
