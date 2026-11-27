@@ -8,3 +8,12 @@ db.sqlite3
 staticfiles
 exports
 node_modules
+
+# Secrets and one-off API client scripts must never be baked into the image
+.env
+.env.*
+!.env.example
+import_*_api.py
+reimport_groups_api.py
+reimport_*.json
+reimport_plan.md

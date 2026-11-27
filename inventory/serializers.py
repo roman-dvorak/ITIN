@@ -802,6 +802,23 @@ class AssetUpdateSerializer(serializers.ModelSerializer):
             if location.id not in assignable_ids:
                 raise serializers.ValidationError({"location": "Location is outside your permitted tree."})
 
+        groups = attrs.get("groups", serializers.empty)
+        if (
+            groups is not serializers.empty
+            and user
+            and user.is_authenticated
+            and not user.is_superuser
+        ):
+            if not groups:
+                raise serializers.ValidationError({"groups": "At least one group is required."})
+            # Groups the user does not manage must stay exactly as they are:
+            # they can be neither added to nor removed from the asset.
+            new_ids = {group.id for group in groups}
+            current_ids = set(self.instance.groups.values_list("id", flat=True)) if self.instance else set()
+            allowed_ids = set(user.asset_admin_groups.values_list("id", flat=True))
+            if (new_ids ^ current_ids) - allowed_ids:
+                raise serializers.ValidationError({"groups": "Group assignment is outside your managed groups."})
+
         return attrs
 
     def update(self, instance, validated_data):

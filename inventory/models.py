@@ -152,22 +152,6 @@ class Location(TimeStampedModel):
         return self.path_label
 
 
-class AssetQuerySet(models.QuerySet):
-    def visible_to(self, user):
-        if not user.is_authenticated:
-            return self.none()
-        if user.is_superuser:
-            return self
-        return self.filter(Q(groups__members=user) | Q(groups__admins=user)).distinct()
-
-    def editable_by(self, user):
-        if not user.is_authenticated:
-            return self.none()
-        if user.is_superuser:
-            return self
-        return self.filter(groups__admins=user).distinct()
-
-
 class Asset(TimeStampedModel):
     class AssetType(models.TextChoices):
         COMPUTER = "COMPUTER", "Computer"
@@ -246,7 +230,6 @@ class Asset(TimeStampedModel):
     )
 
     history = HistoricalRecords()
-    objects = AssetQuerySet.as_manager()
 
     def __str__(self) -> str:
         return self.name

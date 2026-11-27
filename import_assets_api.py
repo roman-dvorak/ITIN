@@ -3,17 +3,22 @@
 Import assets from CSV file via REST API.
 
 Usage:
+    export ITIN_API_BASE=https://itin.example.org/api
+    export ITIN_API_TOKEN=...   # token of a superuser, provisioned in Django admin
     python3 import_assets_api.py ~/Stažené/sit_uprava_clean_type_unified_os_parsed.csv
 """
 import csv
+import os
 import json
 import re
 import sys
 import time
 import requests
 
-API_BASE = "http://monitor.ujf.cas.cz:9000/api"
-API_TOKEN = "d7756db92292af5196ef33d615594c6ebfc9ff9d"
+API_BASE = os.environ.get("ITIN_API_BASE", "").rstrip("/")
+API_TOKEN = os.environ.get("ITIN_API_TOKEN", "")
+if not API_BASE or not API_TOKEN:
+    sys.exit("Set ITIN_API_BASE (e.g. https://itin.example.org/api) and ITIN_API_TOKEN before running.")
 
 HEADERS = {
     "Authorization": f"Token {API_TOKEN}",

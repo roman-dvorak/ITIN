@@ -4,9 +4,10 @@ from allauth.account.models import EmailAddress
 from django.contrib.auth import get_user_model
 from allauth.socialaccount.models import SocialAccount
 from django.contrib import messages
-import sys
+import logging
 
 User = get_user_model()
+logger = logging.getLogger(__name__)
 
 
 class CustomAccountAdapter(DefaultAccountAdapter):
@@ -67,39 +68,39 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
         Invoked just after a user successfully authenticates via a social provider.
         Propojujeme podle USERNAME (preferred_username), ne podle emailu!
         """
-        print(f"=== PRE_SOCIAL_LOGIN ===", file=sys.stderr)
-        print(f"is_existing: {sociallogin.is_existing}", file=sys.stderr)
+        logger.debug("=== PRE_SOCIAL_LOGIN ===")
+        logger.debug(f"is_existing: {sociallogin.is_existing}")
         
         if sociallogin.is_existing:
-            print(f"User already exists, returning", file=sys.stderr)
+            logger.debug("User already exists, returning")
             return
 
         uid = sociallogin.account.uid
         provider = sociallogin.account.provider
         
-        print(f"UID: {uid}, Provider: {provider}", file=sys.stderr)
+        logger.debug(f"UID: {uid}, Provider: {provider}")
         
         # Zkontrolujeme podle UID
         try:
             social_account = SocialAccount.objects.get(provider=provider, uid=uid)
-            print(f"Found existing social account, connecting", file=sys.stderr)
+            logger.debug("Found existing social account, connecting")
             sociallogin.connect(request, social_account.user)
             return
         except SocialAccount.DoesNotExist:
-            print(f"No existing social account found", file=sys.stderr)
+            logger.debug("No existing social account found")
             pass
 
         # Zkusíme najít podle USERNAME (preferred_username)
         username = self._get_username_from_sociallogin(sociallogin)
-        print(f"Username from preferred_username: {username}", file=sys.stderr)
+        logger.debug(f"Username from preferred_username: {username}")
         
         if not username:
-            print(f"No username found, returning", file=sys.stderr)
+            logger.debug("No username found, returning")
             return
 
         try:
             user = User.objects.get(username=username)
-            print(f"Found user by username, connecting", file=sys.stderr)
+            logger.debug("Found user by username, connecting")
             sociallogin.connect(request, user)
             
             messages.success(
@@ -109,16 +110,16 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
             )
             request.session['_social_account_connected'] = True
         except User.DoesNotExist:
-            print(f"User does not exist, will auto-signup", file=sys.stderr)
+            logger.debug("User does not exist, will auto-signup")
             pass
 
     def save_user(self, request, sociallogin, form=None):
         """
         Volá se při vytvoření nového uživatele přes social login.
         """
-        print(f"=== SAVE_USER ===", file=sys.stderr)
+        logger.debug("=== SAVE_USER ===")
         user = super().save_user(request, sociallogin, form)
-        print(f"User saved: username={user.username}, email={user.email}", file=sys.stderr)
+        logger.debug(f"User saved: username={user.username}, email={user.email}")
         
         if not request.session.get('_social_account_connected'):
             name = f"{user.first_name} {user.last_name}".strip() or user.username
@@ -139,9 +140,7 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
         """
         Naplní data nového uživatele z informací ze social providera.
         """
-        print(f"=== POPULATE_USER ===", file=sys.stderr)
-        print(f"Data: {data}", file=sys.stderr)
-        print(f"Extra data: {sociallogin.account.extra_data}", file=sys.stderr)
+        logger.debug("=== POPULATE_USER ===")
         
         user = super().populate_user(request, sociallogin, data)
         extra_data = sociallogin.account.extra_data
@@ -149,12 +148,12 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
         # Username - CELÝ preferred_username (unikátní)
         if not user.username:
             user.username = self._get_username_from_sociallogin(sociallogin)
-            print(f"Set username: {user.username}", file=sys.stderr)
+            logger.debug(f"Set username: {user.username}")
         
         # Email - může být neúplný nebo duplikát
         if not user.email:
             user.email = self._get_email_from_sociallogin(sociallogin)
-            print(f"Set email: {user.email}", file=sys.stderr)
+            logger.debug(f"Set email: {user.email}")
         
         # Jméno a příjmení - zkusíme userinfo i id_token
         if not user.first_name:
@@ -189,14 +188,14 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
                 if len(name_parts) > 1:
                     user.last_name = name_parts[1]
         
-        print(f"Populated user: username={user.username}, email={user.email}, name={user.first_name} {user.last_name}", file=sys.stderr)
+        logger.debug(f"Populated user: username={user.username}, email={user.email}, name={user.first_name} {user.last_name}")
         return user
 
     def is_auto_signup_allowed(self, request, sociallogin):
         """
         Automatický signup bez ptaní - VŽDY True.
         """
-        print(f"=== IS_AUTO_SIGNUP_ALLOWED ===", file=sys.stderr)
+        logger.debug("=== IS_AUTO_SIGNUP_ALLOWED ===")
         
         # Ujistíme se, že máme email pro allauth
         if not sociallogin.email_addresses:
@@ -205,14 +204,14 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
                 from allauth.account.models import EmailAddress as EmailAddressModel
                 email_obj = EmailAddressModel(email=email, verified=True, primary=True)
                 sociallogin.email_addresses = [email_obj]
-                print(f"Added email to sociallogin: {email}", file=sys.stderr)
+                logger.debug(f"Added email to sociallogin: {email}")
         
-        print(f"Returning: True", file=sys.stderr)
+        logger.debug("Returning: True")
         return True
     
     def is_open_for_signup(self, request, sociallogin):
         """
         Signup přes Entra je vždy povolený.
         """
-        print(f"=== IS_OPEN_FOR_SIGNUP (social) ===", file=sys.stderr)
+        logger.debug("=== IS_OPEN_FOR_SIGNUP (social) ===")
         return True

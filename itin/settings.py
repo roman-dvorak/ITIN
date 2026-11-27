@@ -1,21 +1,21 @@
 import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-secret-key")
-DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
+# Debug mode is opt-in: an unset DJANGO_DEBUG must never expose a debug deployment.
+DEBUG = os.environ.get("DJANGO_DEBUG", "0") == "1"
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
+if not SECRET_KEY:
+    if not DEBUG:
+        raise ImproperlyConfigured("DJANGO_SECRET_KEY must be set unless DJANGO_DEBUG=1.")
+    SECRET_KEY = "dev-secret-key"
 ALLOWED_HOSTS = [
     host.strip()
     for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
     if host.strip()
-]
-
-# CSRF Configuration
-CSRF_TRUSTED_ORIGINS = [
-    origin.strip()
-    for origin in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",")
-    if origin.strip()
 ]
 
 INSTALLED_APPS = [
@@ -147,10 +147,13 @@ LOGIN_URL = os.environ.get("DJANGO_LOGIN_URL", "/accounts/login/")
 LOGIN_REDIRECT_URL = os.environ.get("DJANGO_LOGIN_REDIRECT_URL", "/assets/")
 LOGOUT_REDIRECT_URL = os.environ.get("DJANGO_LOGOUT_REDIRECT_URL", "/accounts/login/")
 
-# CSRF settings
+# CSRF settings. DJANGO_CSRF_TRUSTED_ORIGINS is the documented name;
+# the unprefixed CSRF_TRUSTED_ORIGINS is still read for older deployments.
 CSRF_TRUSTED_ORIGINS = [
     origin.strip()
-    for origin in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",")
+    for origin in (
+        os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS") or os.environ.get("CSRF_TRUSTED_ORIGINS", "")
+    ).split(",")
     if origin.strip()
 ]
 
@@ -158,6 +161,8 @@ CSRF_TRUSTED_ORIGINS = [
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SECURE_SSL_REDIRECT = os.environ.get("DJANGO_SECURE_SSL_REDIRECT", "0") == "1"
+    # HSTS stays off unless explicitly enabled: it locks browsers to HTTPS for the host.
+    SECURE_HSTS_SECONDS = _env_int("DJANGO_SECURE_HSTS_SECONDS", 0)
     SESSION_COOKIE_SECURE = os.environ.get("DJANGO_SESSION_COOKIE_SECURE", "1") == "1"
     CSRF_COOKIE_SECURE = os.environ.get("DJANGO_CSRF_COOKIE_SECURE", "1") == "1"
 
@@ -219,6 +224,11 @@ REST_FRAMEWORK = {
         "rest_framework.authentication.SessionAuthentication",
     ],
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    # Applied only to views that declare a throttle_scope (anonymous login and guest registration).
+    "DEFAULT_THROTTLE_RATES": {
+        "login": os.environ.get("DJANGO_THROTTLE_LOGIN", "10/min"),
+        "guest_register": os.environ.get("DJANGO_THROTTLE_GUEST_REGISTER", "20/hour"),
+    },
 }
 
 SPECTACULAR_SETTINGS = {
