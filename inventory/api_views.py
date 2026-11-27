@@ -11,6 +11,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from .access import (
@@ -31,7 +32,7 @@ from .models import (
     OSFamily,
     Port,
 )
-from .permissions import AssetObjectPermission
+from .permissions import AssetObjectPermission, IsSuperuser
 from .serializers import (
     ApiLoginSerializer,
     AssetPortInterfaceCreateSerializer,
@@ -71,6 +72,8 @@ User = get_user_model()
 class ApiLoginView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
 
     def post(self, request):
         serializer = ApiLoginSerializer(data=request.data)
@@ -316,6 +319,10 @@ class LocationViewSet(
 
         admin_group_ids = set(user.asset_admin_groups.values_list("id", flat=True))
         existing_group_ids = set(location.groups.values_list("id", flat=True))
+        # The location may be visible only as an ancestor of the user's own locations;
+        # editing it requires managing every group it currently belongs to.
+        if not existing_group_ids or not existing_group_ids <= admin_group_ids:
+            raise PermissionDenied("Location is outside your managed groups.")
         groups = serializer.validated_data.get("groups", serializers.empty)
         effective_group_ids = set(group.id for group in groups) if groups is not serializers.empty else existing_group_ids
         if not effective_group_ids:
@@ -464,7 +471,15 @@ class BulkAssetUpdateAPIView(APIView):
                 )
                 continue
 
-            update_serializer = AssetUpdateSerializer(asset, data=validated, partial=True)
+            # Pass the raw row values on: validated_data already holds model instances,
+            # which the PrimaryKeyRelatedFields of AssetUpdateSerializer reject.
+            update_data = {key: row[key] for key in validated if key != "id"}
+            update_serializer = AssetUpdateSerializer(
+                asset,
+                data=update_data,
+                partial=True,
+                context={"request": request},
+            )
             if not update_serializer.is_valid():
                 results.append(
                     {
@@ -865,6 +880,8 @@ class NetworkLookupAPIView(APIView):
 
 class GuestSelfRegistrationAPIView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "guest_register"
 
     @extend_schema(
         request=GuestSelfRegistrationSerializer,
@@ -960,7 +977,7 @@ class UserViewSet(mixins.CreateModelMixin, viewsets.GenericViewSet):
     """API endpoint for creating users."""
     queryset = User.objects.all()
     serializer_class = None
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsSuperuser]
 
     def get_serializer_class(self):
         
@@ -984,7 +1001,7 @@ class UserViewSet(mixins.CreateModelMixin, viewsets.GenericViewSet):
 
 class GroupMembershipViewSet(viewsets.GenericViewSet):
     """API endpoint for managing group memberships."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsSuperuser]
 
     @extend_schema(
         request=None,

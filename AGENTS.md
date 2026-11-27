@@ -46,7 +46,7 @@ Core entities:
 * **UserProfile** - extended user metadata (synced from O365)
 
 Important patterns:
-* Use `Asset.objects.visible_to(user)` and `Asset.objects.editable_by(user)` for permission filtering
+* Use `visible_assets_for_user(user)`, `can_view_asset(user, asset)` and `can_edit_asset(user, asset)` from `inventory/access.py` for permission filtering
 * Assets support multiple OS entries via `os_entries` relation
 * Locations use `path_cache` for efficient hierarchy queries
 * MAC addresses are normalized to lowercase with colons
@@ -106,8 +106,10 @@ Existing API endpoints:
 ## 7. Permissions & Access Control
 
 * Assets are scoped by `OrganizationalGroup`
-* Members can view assets in their groups
-* Admins can edit assets in their groups
+* An asset is visible to its owner and to the admins of its groups; plain group membership does not grant visibility
+* Admins can edit assets in their groups; owners have read-only access
+* Admins may only add or remove groups they administer on an asset or location
+* Creating users and changing group memberships through the API is reserved for superusers (`IsSuperuser`)
 * Superusers have unrestricted access
 * Use `visible_assets_for_user(user)` helper in views
 * Use `can_edit_asset(user, asset)` helper before modifications

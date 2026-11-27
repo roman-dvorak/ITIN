@@ -4,6 +4,13 @@ from .access import can_edit_asset, can_view_asset
 from .models import Asset
 
 
+class IsSuperuser(BasePermission):
+    """Account and group-membership management is reserved for superusers."""
+
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated and request.user.is_superuser)
+
+
 class AssetObjectPermission(BasePermission):
     def has_permission(self, request, view):
         return bool(request.user and request.user.is_authenticated)
