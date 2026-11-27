@@ -1,7 +1,7 @@
 from django.contrib.auth import authenticate, login
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import ProtectedError, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
@@ -14,6 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .access import (
+    can_delete_asset,
     can_edit_asset,
     visible_assets_for_user,
     visible_location_ids_for_user,
@@ -22,6 +23,7 @@ from .access import (
 from .models import (
     Asset,
     GuestDevice,
+    IPAddress,
     Location,
     Network,
     NetworkInterface,
@@ -35,7 +37,10 @@ from .serializers import (
     AssetPortInterfaceCreateSerializer,
     AssetCreateSerializer,
     AssetListSerializer,
+    AssetSoftwareCreateSerializer,
+    AssetSoftwareSerializer,
     AssetUpdateSerializer,
+    BulkAssetDeleteSerializer,
     BulkAssetRowSerializer,
     BulkInterfaceRowSerializer,
     GuestApprovalDecisionSerializer,
@@ -106,11 +111,60 @@ class ApiLoginView(APIView):
         )
 
 
+ASSET_DELETE_DENIED_MESSAGE = (
+    "Only superusers can delete assets. Use status RETIRED or DISCARDED instead."
+)
+
+
+def _asset_delete_summary(asset):
+    """Describe everything that is removed together with the asset."""
+    ip_addresses = (
+        IPAddress.objects.filter(assigned_interface__asset=asset)
+        .select_related("network")
+        .order_by("address", "id")
+    )
+    return {
+        "id": asset.id,
+        "name": asset.name,
+        "asset_type": asset.asset_type,
+        "status": asset.status,
+        "asset_tag": asset.asset_tag,
+        "serial_number": asset.serial_number,
+        "owner": asset.owner.email if asset.owner_id else None,
+        "groups": sorted(group.name for group in asset.groups.all()),
+        "ports": asset.ports.count(),
+        "interfaces": [
+            {"identifier": interface.identifier, "mac_address": interface.mac_address}
+            for interface in asset.interfaces.order_by("identifier", "id")
+        ],
+        "ip_addresses": [
+            {"address": ip.address, "network": ip.network.name, "active": ip.active}
+            for ip in ip_addresses
+        ],
+        "os_entries": asset.os_entries.count(),
+        "software_entries": asset.software_entries.count(),
+        "approval_requests": asset.approval_requests.count(),
+    }
+
+
+def _delete_asset(asset):
+    """Permanently delete an asset together with its ports, interfaces, OS and software records.
+
+    Deleting an interface only unlinks its IP address records (SET_NULL), which would leave
+    unassigned records that still block the address in its network, so they are removed
+    explicitly. The asset history (simple_history) is kept.
+    """
+    with transaction.atomic():
+        IPAddress.objects.filter(assigned_interface__asset=asset).delete()
+        asset.delete()
+
+
 class AssetViewSet(
     mixins.CreateModelMixin,
     mixins.ListModelMixin,
     mixins.RetrieveModelMixin,
     mixins.UpdateModelMixin,
+    mixins.DestroyModelMixin,
     viewsets.GenericViewSet,
 ):
     permission_classes = [AssetObjectPermission]
@@ -162,6 +216,20 @@ class AssetViewSet(
         if not can_edit_asset(self.request.user, asset):
             raise PermissionDenied("You do not have permission to edit this asset.")
         serializer.save()
+
+    @extend_schema(
+        responses={204: None},
+        description=(
+            "Permanently delete an asset with its ports, interfaces, IP assignments, OS and "
+            "software records. Superuser only; prefer status RETIRED / DISCARDED for regular use."
+        ),
+    )
+    def destroy(self, request, *args, **kwargs):
+        asset = self.get_object()
+        if not can_delete_asset(request.user, asset):
+            raise PermissionDenied(ASSET_DELETE_DENIED_MESSAGE)
+        _delete_asset(asset)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 def _build_location_tree_payload(location_queryset):
@@ -427,6 +495,111 @@ class BulkAssetUpdateAPIView(APIView):
         return Response({"results": results}, status=status.HTTP_207_MULTI_STATUS if has_errors else status.HTTP_200_OK)
 
 
+class BulkAssetDeleteAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        request=BulkAssetDeleteSerializer,
+        responses={200: dict, 207: dict},
+        description=(
+            "Permanently delete assets by id (superuser only). Without `confirm: true` the request "
+            "is a dry run: nothing is deleted and each row describes what would be removed. "
+            "Rows are validated and permission-checked independently."
+        ),
+    )
+    def post(self, request):
+        serializer = BulkAssetDeleteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        confirm = serializer.validated_data["confirm"]
+
+        results = []
+        seen_ids = set()
+        for index, raw_id in enumerate(serializer.validated_data["ids"]):
+            if isinstance(raw_id, bool) or not isinstance(raw_id, int):
+                results.append(
+                    {
+                        "row": index,
+                        "id": raw_id,
+                        "success": False,
+                        "deleted": False,
+                        "errors": {"id": ["A valid integer is required."]},
+                    }
+                )
+                continue
+            if raw_id in seen_ids:
+                results.append(
+                    {
+                        "row": index,
+                        "id": raw_id,
+                        "success": False,
+                        "deleted": False,
+                        "errors": {"id": ["Duplicate id in request."]},
+                    }
+                )
+                continue
+            seen_ids.add(raw_id)
+
+            try:
+                asset = visible_assets_for_user(request.user).select_related("owner").get(pk=raw_id)
+            except Asset.DoesNotExist:
+                results.append(
+                    {
+                        "row": index,
+                        "id": raw_id,
+                        "success": False,
+                        "deleted": False,
+                        "errors": {"id": ["Asset not found or not visible."]},
+                    }
+                )
+                continue
+
+            if not can_delete_asset(request.user, asset):
+                results.append(
+                    {
+                        "row": index,
+                        "id": raw_id,
+                        "success": False,
+                        "deleted": False,
+                        "errors": {"permission": [ASSET_DELETE_DENIED_MESSAGE]},
+                    }
+                )
+                continue
+
+            summary = _asset_delete_summary(asset)
+            if confirm:
+                try:
+                    _delete_asset(asset)
+                except ProtectedError as error:
+                    results.append(
+                        {
+                            "row": index,
+                            "id": raw_id,
+                            "success": False,
+                            "deleted": False,
+                            "asset": summary,
+                            "errors": {"protected": [str(error)]},
+                        }
+                    )
+                    continue
+
+            results.append(
+                {
+                    "row": index,
+                    "id": raw_id,
+                    "success": True,
+                    "deleted": confirm,
+                    "asset": summary,
+                    "errors": {},
+                }
+            )
+
+        has_errors = any(not entry["success"] for entry in results)
+        return Response(
+            {"dry_run": not confirm, "results": results},
+            status=status.HTTP_207_MULTI_STATUS if has_errors else status.HTTP_200_OK,
+        )
+
+
 class BulkInterfaceUpdateAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -566,6 +739,43 @@ class AssetPortInterfaceCreateAPIView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
+
+
+class AssetSoftwareAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def _get_asset(self, request, asset_id):
+        try:
+            return visible_assets_for_user(request.user).get(pk=asset_id)
+        except Asset.DoesNotExist:
+            raise ValidationError({"asset_id": "Asset not found or not visible."})
+
+    @extend_schema(
+        responses={200: AssetSoftwareSerializer(many=True)},
+        description="List software recorded on the asset (active entries only).",
+    )
+    def get(self, request, asset_id):
+        asset = self._get_asset(request, asset_id)
+        entries = asset.software_entries.filter(active=True).select_related("software__category")
+        return Response(AssetSoftwareSerializer(entries, many=True).data)
+
+    @extend_schema(
+        request=AssetSoftwareCreateSerializer,
+        responses={201: AssetSoftwareSerializer},
+        description=(
+            "Record software installed on the asset. The name is matched case-insensitively "
+            "against the software catalog; unknown names create a new catalog entry."
+        ),
+    )
+    def post(self, request, asset_id):
+        asset = self._get_asset(request, asset_id)
+        if not can_edit_asset(request.user, asset):
+            raise PermissionDenied("Missing edit permission for this asset.")
+
+        serializer = AssetSoftwareCreateSerializer(data=request.data, context={"asset": asset})
+        serializer.is_valid(raise_exception=True)
+        entry = serializer.save()
+        return Response(AssetSoftwareSerializer(entry).data, status=status.HTTP_201_CREATED)
 
 
 class UserLookupAPIView(APIView):

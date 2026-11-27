@@ -329,13 +329,7 @@ class AssetSoftwareForm(forms.ModelForm):
         name = self.cleaned_data["name"]
         category = self.cleaned_data.get("category")
         with transaction.atomic():
-            software = Software.objects.filter(name__iexact=name).first()
-            if software is None:
-                software = Software.objects.create(name=name, category=category)
-            elif category and software.category_id != category.pk:
-                # Category is a property of the catalog entry, shared by all assets
-                software.category = category
-                software.save(update_fields=["category", "updated_at"])
+            software = Software.resolve(name, category)
             entry = super().save(commit=False)
             entry.asset = self.asset
             entry.software = software

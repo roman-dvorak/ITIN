@@ -109,3 +109,8 @@ def can_edit_asset(user, asset: Asset) -> bool:
     if user.is_superuser:
         return True
     return asset.groups.filter(id__in=user.asset_admin_groups.values("id")).exists()
+
+
+def can_delete_asset(user, asset: Asset) -> bool:
+    """Permanent deletion is reserved for superusers; group admins retire assets instead."""
+    return bool(user.is_authenticated and user.is_superuser)

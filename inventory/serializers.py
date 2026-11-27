@@ -1,5 +1,6 @@
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -7,6 +8,7 @@ from .access import assignable_location_ids_for_user
 from .models import (
     Asset,
     AssetOS,
+    AssetSoftware,
     GuestDevice,
     IPAddress,
     Location,
@@ -15,6 +17,8 @@ from .models import (
     OrganizationalGroup,
     OSFamily,
     Port,
+    Software,
+    SoftwareCategory,
     normalize_mac,
     validate_mac,
 )
@@ -192,7 +196,8 @@ class LocationWriteSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Location
-        fields = ("name", "slug", "parent", "description", "metadata", "groups")
+        fields = ("id", "name", "slug", "parent", "description", "metadata", "groups")
+        read_only_fields = ("id",)
 
     def create(self, validated_data):
         groups = validated_data.pop("groups", [])
@@ -760,6 +765,7 @@ class AssetUpdateSerializer(serializers.ModelSerializer):
             "status",
             "notes",
             "metadata",
+            "commissioning_date",
             "os_family",
             "os_version",
         )
@@ -870,6 +876,7 @@ class AssetCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Asset
         fields = (
+            "id",
             "name",
             "asset_type",
             "asset_tag",
@@ -882,9 +889,11 @@ class AssetCreateSerializer(serializers.ModelSerializer):
             "status",
             "notes",
             "metadata",
+            "commissioning_date",
             "os_family",
             "os_version",
         )
+        read_only_fields = ("id",)
 
     def validate(self, attrs):
         user = getattr(self.context.get("request"), "user", None)
@@ -965,6 +974,7 @@ class AssetListSerializer(serializers.ModelSerializer):
             "status",
             "notes",
             "metadata",
+            "commissioning_date",
             "os_family",
             "os_version",
             "os_features",
@@ -1188,3 +1198,86 @@ class GroupMembershipSerializer(serializers.Serializer):
             group.members.add(user)
         
         return {'user': user, 'group': group, 'role': role}
+
+
+class AssetSoftwareSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(source="software.name", read_only=True)
+    category = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AssetSoftware
+        fields = (
+            "id",
+            "name",
+            "category",
+            "version",
+            "license_key",
+            "notes",
+            "metadata",
+            "active",
+            "created_at",
+            "updated_at",
+        )
+
+    def get_category(self, obj) -> str | None:
+        category = obj.software.category
+        return category.name if category else None
+
+
+class AssetSoftwareCreateSerializer(serializers.Serializer):
+    """Record software installed on an asset.
+
+    The name is matched (case-insensitive) against the software catalog;
+    unknown names create a new catalog entry.
+    """
+
+    name = serializers.CharField(max_length=200)
+    category = serializers.SlugRelatedField(
+        slug_field="name",
+        queryset=SoftwareCategory.objects.filter(active=True),
+        required=False,
+        allow_null=True,
+    )
+    version = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    license_key = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    metadata = serializers.JSONField(required=False, default=dict)
+
+    def validate_name(self, value):
+        name = " ".join(value.split())
+        if not name:
+            raise serializers.ValidationError("Name is required.")
+        return name
+
+    def validate_metadata(self, value):
+        if value in (None, ""):
+            return {}
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("Metadata must be a JSON object.")
+        return value
+
+    def create(self, validated_data):
+        asset = self.context["asset"]
+        with transaction.atomic():
+            software = Software.resolve(validated_data["name"], validated_data.get("category"))
+            entry = AssetSoftware(
+                asset=asset,
+                software=software,
+                version=validated_data["version"],
+                license_key=validated_data["license_key"],
+                notes=validated_data["notes"],
+                metadata=validated_data["metadata"],
+            )
+            try:
+                entry.full_clean()
+            except DjangoValidationError as error:
+                _raise_drf_validation(error)
+            entry.save()
+        return entry
+
+
+class BulkAssetDeleteSerializer(serializers.Serializer):
+    """Request body of the bulk delete endpoint. Rows are validated one by one in the view."""
+
+    ids = serializers.ListField(child=serializers.JSONField(), allow_empty=False, max_length=1000)
+    confirm = serializers.BooleanField(required=False, default=False)

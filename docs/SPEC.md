@@ -299,13 +299,24 @@ Assets:
 - `POST /api/assets/`
 - `GET /api/assets/` (filters: q, group, owner, status, type)
 - `PATCH /api/assets/{id}/`
+- `DELETE /api/assets/{id}/` (superuser only; permanent, see "Asset deletion" below)
 - `POST /api/assets/{id}/port-interface/` (create port + interface and link both to asset)
+- `GET /api/assets/{id}/software/` (active software entries of the asset)
+- `POST /api/assets/{id}/software/` (record installed software; name is matched against the catalog)
 
 Bulk update:
 - `POST /api/assets/bulk_update/`
   - validates per row
   - enforces permissions per row
   - returns per-row success/error
+
+Asset deletion:
+- Regular users retire assets (`status` = `RETIRED` / `DISCARDED`); permanent deletion is superuser only
+- Deleting an asset also removes its ports, interfaces, OS and software records, approval requests
+  and the IP address records assigned to its interfaces; the asset history is kept
+- `POST /api/assets/bulk_delete/`
+  - without `"confirm": true` it is a dry run: nothing is deleted, each row lists what would be removed
+  - processes rows independently and returns per-row success/error
 
 Interfaces:
 - `POST /api/interfaces/`
@@ -429,6 +440,24 @@ Request body examples:
     {"id": 10, "status": "ACTIVE", "owner": null, "groups": [1]},
     {"id": 11, "status": "STORED", "os_family": 3, "os_version": 12}
   ]
+}
+```
+
+- `POST /api/assets/bulk_delete/` (superuser only; omit `confirm` for a dry run)
+```json
+{
+  "ids": [10, 11],
+  "confirm": true
+}
+```
+
+- `POST /api/assets/{id}/software/`
+```json
+{
+  "name": "ESET",
+  "category": "Antivirus",
+  "version": "",
+  "notes": ""
 }
 ```
 

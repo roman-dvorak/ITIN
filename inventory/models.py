@@ -674,6 +674,21 @@ class Software(TimeStampedModel):
     def __str__(self) -> str:
         return self.name
 
+    @classmethod
+    def resolve(cls, name: str, category: "SoftwareCategory | None" = None) -> "Software":
+        """Return the catalog entry matching ``name`` (case-insensitive), creating it if missing.
+
+        A given category is applied to the catalog entry, because the category is a
+        property of the software shared by all assets.
+        """
+        software = cls.objects.filter(name__iexact=name).first()
+        if software is None:
+            return cls.objects.create(name=name, category=category)
+        if category and software.category_id != category.pk:
+            software.category = category
+            software.save(update_fields=["category", "updated_at"])
+        return software
+
 
 class AssetSoftware(TimeStampedModel):
     """Software installed on an asset, with version, license and free-form details."""

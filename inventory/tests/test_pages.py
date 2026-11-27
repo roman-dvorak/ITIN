@@ -1,7 +1,7 @@
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
-from inventory.models import Asset, AssetOS, NetworkInterface, OrganizationalGroup, OSFamily, OSVersion, Port
+from inventory.models import Asset, AssetOS, NetworkInterface, OrganizationalGroup, OSFamily, Port
 
 User = get_user_model()
 
@@ -31,8 +31,8 @@ class PageRoutingTests(TestCase):
             owner=self.owner,
             asset_type=Asset.AssetType.COMPUTER,
         )
-        self.family = OSFamily.objects.create(name="Windows 11 Pro", vendor="Microsoft")
-        self.version = OSVersion.objects.create(family=self.family, version="24H2")
+        self.family = OSFamily.objects.create(family=OSFamily.FamilyType.WINDOWS, name="Windows 11 Pro")
+        self.version = "24H2"
 
     def test_home_contains_statistics_cards(self):
         self.client.force_login(self.user)
@@ -78,7 +78,7 @@ class PageRoutingTests(TestCase):
         self.assertContains(response, second_asset.name)
 
     def test_asset_list_filters_by_multiple_os_families(self):
-        second_family = OSFamily.objects.create(name="Ubuntu", vendor="Canonical")
+        second_family = OSFamily.objects.create(family=OSFamily.FamilyType.LINUX, name="Ubuntu")
         second_asset = Asset.objects.create(
             name="page-ubuntu-asset",
             owner=self.owner,
@@ -196,19 +196,26 @@ class PageRoutingTests(TestCase):
                 "asset-manufacturer": "Dell",
                 "asset-model": "Latitude",
                 "asset-notes": "updated",
-                "os-family": self.family.id,
-                "os-version": self.version.id,
-                "os-patch_level": "2026-02 CU",
-                "os-installed_on": "2026-02-01",
-                "os-support_state": AssetOS.SupportState.SUPPORTED,
-                "os-auto_updates_enabled": "on",
             },
         )
         self.assertEqual(response.status_code, 302)
+        # OS records are managed by their own endpoint, not by the asset edit form.
+        os_response = self.client.post(
+            f"/asset/{self.asset.id}/os/add/",
+            data={
+                "os-new-family": self.family.id,
+                "os-new-version": self.version,
+                "os-new-patch_level": "2026-02 CU",
+                "os-new-installed_on": "2026-02-01",
+                "os-new-support_state": AssetOS.SupportState.SUPPORTED,
+                "os-new-auto_updates_enabled": "on",
+            },
+        )
+        self.assertEqual(os_response.status_code, 302)
         self.asset.refresh_from_db()
         self.assertEqual(self.asset.name, "page-asset-1-updated")
         self.assertEqual(self.asset.asset_os.family_id, self.family.id)
-        self.assertEqual(self.asset.asset_os.version_id, self.version.id)
+        self.assertEqual(self.asset.asset_os.version, self.version)
         self.assertEqual(self.asset.asset_os.patch_level, "2026-02 CU")
 
     def test_can_create_port_and_interface_under_port(self):
@@ -271,19 +278,30 @@ class AssetCheckTests(TestCase):
     def setUp(self):
         self.member = User.objects.create_user(username="check-member", email="check-member@example.local", password="x")
         self.outsider = User.objects.create_user(username="check-outsider", email="check-out@example.local", password="x")
+        self.owner = User.objects.create_user(username="check-owner", email="check-owner@example.local", password="x")
         self.group = OrganizationalGroup.objects.create(name="Check Group")
         self.group.members.add(self.member)
-        self.asset = Asset.objects.create(name="check-asset", asset_type=Asset.AssetType.COMPUTER)
+        self.asset = Asset.objects.create(
+            name="check-asset", asset_type=Asset.AssetType.COMPUTER, owner=self.owner
+        )
         self.asset.groups.add(self.group)
 
-    def test_member_can_check_visible_asset(self):
-        self.client.force_login(self.member)
+    def test_owner_can_check_visible_asset(self):
+        self.client.force_login(self.owner)
         response = self.client.post(f"/asset/{self.asset.pk}/check/")
         self.assertRedirects(response, f"/asset/{self.asset.pk}/", fetch_redirect_response=False)
         self.asset.refresh_from_db()
         self.assertIsNotNone(self.asset.last_checked_at)
-        self.assertEqual(self.asset.last_checked_by, self.member)
+        self.assertEqual(self.asset.last_checked_by, self.owner)
         self.assertEqual(self.asset.last_check_source, Asset.CheckSource.MANUAL)
+
+    def test_group_member_cannot_check_asset(self):
+        # Assets are visible to their owner and to group admins, not to plain group members.
+        self.client.force_login(self.member)
+        response = self.client.post(f"/asset/{self.asset.pk}/check/")
+        self.assertEqual(response.status_code, 404)
+        self.asset.refresh_from_db()
+        self.assertIsNone(self.asset.last_checked_at)
 
     def test_check_requires_post(self):
         self.client.force_login(self.member)
@@ -312,10 +330,13 @@ class AssetTableRowTests(TestCase):
         self.admin = User.objects.create_user(username="row-admin", email="row-admin@example.local", password="x")
         self.member = User.objects.create_user(username="row-member", email="row-member@example.local", password="x")
         self.outsider = User.objects.create_user(username="row-out", email="row-out@example.local", password="x")
+        self.owner = User.objects.create_user(username="row-owner", email="row-owner@example.local", password="x")
         self.group = OrganizationalGroup.objects.create(name="Row Group")
         self.group.admins.add(self.admin)
         self.group.members.add(self.member)
-        self.asset = Asset.objects.create(name="row-asset", asset_type=Asset.AssetType.COMPUTER, manufacturer="Dell")
+        self.asset = Asset.objects.create(
+            name="row-asset", asset_type=Asset.AssetType.COMPUTER, manufacturer="Dell", owner=self.owner
+        )
         self.asset.groups.add(self.group)
         self.url = f"/asset/{self.asset.pk}/row/"
 
@@ -331,7 +352,7 @@ class AssetTableRowTests(TestCase):
         return data
 
     def test_asset_list_renders_expand_toggle(self):
-        self.client.force_login(self.member)
+        self.client.force_login(self.owner)
         response = self.client.get("/asset/")
         self.assertContains(response, f'id="asset-row-{self.asset.pk}"')
         self.assertContains(response, f"{self.url}?mode=view")
@@ -343,16 +364,25 @@ class AssetTableRowTests(TestCase):
         self.assertContains(response, "Dell")
         self.assertContains(response, f"{self.url}?mode=edit")
 
-    def test_expanded_row_hides_edit_for_member(self):
-        self.client.force_login(self.member)
+    def test_expanded_row_hides_edit_for_owner(self):
+        self.client.force_login(self.owner)
         response = self.client.get(f"{self.url}?mode=view")
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, f"{self.url}?mode=edit")
 
-    def test_member_cannot_open_edit_form_or_save(self):
-        self.client.force_login(self.member)
+    def test_owner_cannot_open_edit_form_or_save(self):
+        self.client.force_login(self.owner)
         self.assertEqual(self.client.get(f"{self.url}?mode=edit").status_code, 403)
         self.assertEqual(self.client.post(self.url, self._post_data()).status_code, 403)
+        self.asset.refresh_from_db()
+        self.assertEqual(self.asset.name, "row-asset")
+
+    def test_group_member_gets_404(self):
+        # Assets are visible to their owner and to group admins, not to plain group members.
+        self.client.force_login(self.member)
+        self.assertNotContains(self.client.get("/asset/"), f'id="asset-row-{self.asset.pk}"')
+        self.assertEqual(self.client.get(f"{self.url}?mode=view").status_code, 404)
+        self.assertEqual(self.client.post(self.url, self._post_data()).status_code, 404)
         self.asset.refresh_from_db()
         self.assertEqual(self.asset.name, "row-asset")
 
@@ -382,12 +412,12 @@ class AssetTableRowTests(TestCase):
         self.assertEqual(self.asset.name, "row-asset")
 
     def test_htmx_check_returns_row(self):
-        self.client.force_login(self.member)
+        self.client.force_login(self.owner)
         response = self.client.post(f"/asset/{self.asset.pk}/check/", HTTP_HX_REQUEST="true")
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, f'id="asset-row-{self.asset.pk}"')
         self.asset.refresh_from_db()
-        self.assertEqual(self.asset.last_checked_by, self.member)
+        self.assertEqual(self.asset.last_checked_by, self.owner)
 
 
 class AssetQuickEditDefaultInterfaceTests(TestCase):
@@ -470,10 +500,11 @@ class AssetSoftwareTests(TestCase):
         self.admin = User.objects.create_user(username="sw-admin", email="sw-admin@example.local", password="x")
         self.member = User.objects.create_user(username="sw-member", email="sw-member@example.local", password="x")
         self.outsider = User.objects.create_user(username="sw-out", email="sw-out@example.local", password="x")
+        self.owner = User.objects.create_user(username="sw-owner", email="sw-owner@example.local", password="x")
         self.group = OrganizationalGroup.objects.create(name="SW Group")
         self.group.admins.add(self.admin)
         self.group.members.add(self.member)
-        self.asset = Asset.objects.create(name="sw-asset", asset_type=Asset.AssetType.DEVICE)
+        self.asset = Asset.objects.create(name="sw-asset", asset_type=Asset.AssetType.DEVICE, owner=self.owner)
         self.asset.groups.add(self.group)
         self.other_asset = Asset.objects.create(name="sw-other", asset_type=Asset.AssetType.DEVICE)
         self.other_asset.groups.add(self.group)
@@ -554,13 +585,13 @@ class AssetSoftwareTests(TestCase):
         self.assertFalse(entry.active)  # deactivated, not deleted
         self.assertContains(response, "No software recorded.")
 
-    def test_member_can_view_but_not_modify(self):
+    def test_owner_can_view_but_not_modify(self):
         from inventory.models import AssetSoftware, Software
 
         entry = AssetSoftware.objects.create(
             asset=self.asset, software=Software.objects.create(name="Zoom"), license_key="SECRET-KEY"
         )
-        self.client.force_login(self.member)
+        self.client.force_login(self.owner)
         response = self.client.get(self.url)
         self.assertContains(response, "Zoom")
         self.assertNotContains(response, "SECRET-KEY")
@@ -568,6 +599,12 @@ class AssetSoftwareTests(TestCase):
         self.assertEqual(self.client.get(f"{self.url}?mode=add").status_code, 403)
         self.assertEqual(self.client.post(self.url, self._data(name="Teams")).status_code, 403)
         self.assertEqual(self.client.post(f"{self.url}{entry.pk}/?action=remove").status_code, 403)
+
+    def test_group_member_gets_404(self):
+        # Assets are visible to their owner and to group admins, not to plain group members.
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(self.url).status_code, 404)
+        self.assertEqual(self.client.post(self.url, self._data(name="Teams")).status_code, 404)
 
     def test_outsider_gets_404(self):
         self.client.force_login(self.outsider)
