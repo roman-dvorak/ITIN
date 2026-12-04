@@ -8,7 +8,7 @@
   <dl class="space-y-1">
     <div><dt class="font-semibold text-slate-700">Owner</dt><dd>{{ asset.owner.email|default:"Unassigned" }}</dd></div>
     <div><dt class="font-semibold text-slate-700">Commissioning date</dt><dd>{{ asset.commissioning_date|default:"-" }}</dd></div>
-    <div><dt class="font-semibold text-slate-700">End of lifetime</dt><dd>{{ asset.end_of_lifetime|default:"-" }}</dd></div>
+    <div><dt class="font-semibold text-slate-700">End of lifetime</dt><dd>{{ asset.end_of_lifetime_date|default:"-" }}</dd></div>
     <div><dt class="font-semibold text-slate-700">Last seen</dt><dd>{% if asset.last_seen %}{{ asset.last_seen|date:"Y-m-d H:i" }}{% else %}-{% endif %}</dd></div>
     <div>
       <dt class="font-semibold text-slate-700">Last checked</dt>
@@ -24,18 +24,23 @@
     <div>
       <dt class="font-semibold text-slate-700">Operating systems</dt>
       <dd>
-        {% for os in os_entries %}
-          <div>{{ os.family.name_flavor }}{% if os.version %} <span class="text-slate-500">{{ os.version }}</span>{% endif %}</div>
+        {% for os in asset.os_list %}
+          <div>
+            {{ os.family.name_flavor }}{% if os.version %} <span class="text-slate-500">{{ os.version }}</span>{% endif %}
+            {% if os.patch_level %}<span class="text-slate-400">({{ os.patch_level }})</span>{% endif %}
+          </div>
         {% empty %}-{% endfor %}
+        {% if asset.os_list|length > 1 %}<span class="mt-0.5 inline-block rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800">Dual boot</span>{% endif %}
       </dd>
     </div>
     <div>
       <dt class="font-semibold text-slate-700">Interfaces</dt>
       <dd>
         {% for interface in asset.interfaces.all %}
-          <div>
+          <div class="flex flex-wrap items-center gap-1">
+            {% include "inventory/partials/interface_kind_icon.html" with interface=interface size=13 %}
             <span class="font-medium">{{ interface.identifier }}</span>
-            {% if interface.mac_address %}<span class="text-slate-600">{{ interface.mac_address }}</span>{% endif %}
+            {% if interface.mac_address %}<span class="font-mono text-slate-600">{{ interface.mac_address }}</span>{% endif %}
             {% for ip in interface.ip_addresses.all %}<span class="ml-1 rounded bg-slate-200 px-1">{{ ip.address }}</span>{% endfor %}
           </div>
         {% empty %}-{% endfor %}

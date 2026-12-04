@@ -111,6 +111,7 @@
         <dt class="font-semibold text-slate-700">Operating system</dt>
         <dd>
           {% if asset.os_entries.all %}
+            {% if asset.os_entries.all|length > 1 %}<span class="mt-1 inline-block rounded bg-indigo-100 px-1.5 py-0.5 text-xs font-medium text-indigo-800">Dual boot · {{ asset.os_entries.all|length }} OS</span>{% endif %}
             <div class="mt-1 space-y-1">
               {% for os in asset.os_entries.all %}
                 <div class="rounded border border-slate-200 bg-slate-50 px-2 py-1">
@@ -156,6 +157,7 @@
       {% for item in ports_tree %}
         <article class="rounded-lg border border-slate-200 bg-white text-sm">
           <div class="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
+            <i data-lucide="{% if item.port.port_kind == 'WIFI' %}wifi{% elif item.port.port_kind == 'VIRTUAL' %}layers{% elif item.port.port_kind == 'OTHER' %}network{% else %}ethernet-port{% endif %}" class="{% if item.port.port_kind == 'WIFI' %}text-sky-600{% else %}text-slate-600{% endif %}" style="width: 15px; height: 15px;"></i>
             <span class="font-semibold text-slate-900">{{ item.port.name }}</span>
             <span class="rounded bg-slate-200 px-1.5 py-0.5 text-xs text-slate-600">{{ item.port.get_port_kind_display }}</span>
           </div>
@@ -163,9 +165,10 @@
             {% for interface in item.interfaces %}
               <div class="py-2">
                 <div class="flex items-center gap-2">
+                  {% include "inventory/partials/interface_kind_icon.html" with interface=interface size=14 %}
                   <span class="font-medium text-slate-800">{{ interface.identifier }}</span>
                   {% if interface.mac_address %}
-                    <span class="text-xs text-slate-500">{{ interface.mac_address }}</span>
+                    <span class="font-mono text-xs text-slate-500">{{ interface.mac_address }}</span>
                   {% endif %}
                 </div>
                 {% for ip in interface.ip_addresses.all %}
@@ -183,13 +186,14 @@
       {% for interface in unassigned_interfaces %}
         <article class="rounded-lg border border-amber-300 bg-amber-50 text-sm">
           <div class="flex items-center gap-2 border-b border-amber-200 bg-amber-100/50 px-3 py-2">
+            {% include "inventory/partials/interface_kind_icon.html" with interface=interface size=14 %}
             <span class="font-semibold text-amber-800">{{ interface.identifier }}</span>
             <span class="rounded bg-amber-200 px-1.5 py-0.5 text-xs text-amber-700">Unassigned</span>
           </div>
           <div class="px-3 py-2">
             <div class="flex items-center gap-2">
               {% if interface.mac_address %}
-                <span class="text-xs text-slate-600">MAC: {{ interface.mac_address }}</span>
+                <span class="font-mono text-xs text-slate-600">MAC: {{ interface.mac_address }}</span>
               {% else %}
                 <span class="text-xs text-slate-400">No MAC</span>
               {% endif %}

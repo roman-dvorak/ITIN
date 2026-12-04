@@ -335,7 +335,7 @@ Ports:
 - `PATCH /api/ports/{id}/`
 
 Lookups:
-- `GET /api/users/?q=`
+- `GET /api/users-lookup/?q=`
 - `POST /api/groups/` (superuser only)
 - `GET /api/groups/?q=`
 - `POST /api/os-families/` (superuser only)

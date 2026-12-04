@@ -771,7 +771,7 @@ class AssetSoftwareAPIView(APIView):
     )
     def get(self, request, asset_id):
         asset = self._get_asset(request, asset_id)
-        entries = asset.software_entries.filter(active=True).select_related("software__category")
+        entries = asset.software_entries.filter(active=True).select_related("software__category", "license")
         return Response(AssetSoftwareSerializer(entries, many=True).data)
 
     @extend_schema(

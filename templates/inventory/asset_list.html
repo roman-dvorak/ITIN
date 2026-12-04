@@ -25,6 +25,7 @@
           <div class="absolute right-0 z-30 mt-2 w-96 rounded-lg border border-slate-200 bg-white p-3 shadow-lg">
             <div class="space-y-2">
               <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">Export</p>
+              <p class="text-xs text-slate-500">Exports the currently filtered assets. XLSX adds sheets with interfaces, operating systems and software.</p>
               <div class="flex items-center gap-2">
                 <a href="{% url 'inventory:asset-export' %}?{% if page_query %}{{ page_query }}&{% endif %}format=csv" class="rounded border border-slate-300 px-3 py-2 text-sm hover:bg-slate-100">
                   CSV
@@ -46,7 +47,7 @@
                   Import CSV/XLSX
                 </button>
               </div>
-              <p class="mt-2 text-xs text-slate-500">Columns: name, asset_type, status, owner, groups, asset_tag, serial_number, manufacturer, model, notes, metadata.</p>
+              <p class="mt-2 text-xs text-slate-500">Columns: name, asset_type, status, owner, groups, asset_tag, serial_number, manufacturer, model, commissioning_date, notes, metadata. The asset sheet of an export can be imported back (other columns are ignored); an empty commissioning date keeps the stored one.</p>
             </form>
           </div>
         </details>
@@ -55,42 +56,50 @@
   </div>
 
   <form method="get" id="asset-filter-form" class="mb-4 rounded-lg border border-slate-200 bg-white p-3">
-    <div class="grid grid-cols-1 gap-3 md:grid-cols-7">
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
       <input
         type="text"
         name="q"
         value="{{ query }}"
         placeholder="Search by name, tag, serial..."
+        aria-label="Search"
         class="h-[38px] w-full rounded border border-slate-300 px-3 text-sm"
       >
-      <select name="asset_type" multiple class="select2 w-full rounded border border-slate-300 px-3 py-2 text-sm" data-placeholder="All types">
+      <select name="asset_type" multiple class="select2 w-full" data-placeholder="All types" aria-label="Type">
         {% for code, label in asset_type_choices %}
           <option value="{{ code }}" {% if code in asset_type_filters %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
-      <select name="status" multiple class="select2 w-full rounded border border-slate-300 px-3 py-2 text-sm" data-placeholder="All statuses">
+      <select name="status" multiple class="select2 w-full" data-placeholder="All statuses" aria-label="Status">
         {% for code, label in status_choices %}
           <option value="{{ code }}" {% if code in status_filters %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
-      <select name="owner" multiple class="select2 w-full rounded border border-slate-300 px-3 py-2 text-sm" data-placeholder="All owners">
+      <select name="owner" multiple class="select2 w-full" data-placeholder="All owners" aria-label="Owner">
         {% for owner_item in owner_choices %}
           <option value="{{ owner_item.id }}" {% if owner_item.id|stringformat:"s" in owner_filters %}selected{% endif %}>
-            {{ owner_item.email }}
+            {% if owner_item.first_name or owner_item.last_name %}{{ owner_item.first_name }} {{ owner_item.last_name }} ({{ owner_item.email }}){% else %}{{ owner_item.email }}{% endif %}
           </option>
         {% endfor %}
       </select>
-      <select name="group" multiple class="select2 w-full rounded border border-slate-300 px-3 py-2 text-sm" data-placeholder="All groups">
+      <select name="group" multiple class="select2 w-full" data-placeholder="All groups" aria-label="Group">
         {% for group_item in group_choices %}
           <option value="{{ group_item.id }}" {% if group_item.id|stringformat:"s" in group_filters %}selected{% endif %}>
             {{ group_item.name }}
           </option>
         {% endfor %}
       </select>
-      <select name="os_family" multiple class="select2 w-full rounded border border-slate-300 px-3 py-2 text-sm" data-placeholder="All OS families">
+      <select name="os_family" multiple class="select2 w-full" data-placeholder="All OS families" aria-label="Operating system">
         {% for family in os_family_choices %}
           <option value="{{ family.id }}" {% if family.id|stringformat:"s" in os_family_filters %}selected{% endif %}>
             {{ family.get_family_display }} | {{ family.name_flavor }}
+          </option>
+        {% endfor %}
+      </select>
+      <select name="tag" multiple class="select2 w-full" data-placeholder="All tags" aria-label="Tag">
+        {% for tag_item in tag_choices %}
+          <option value="{{ tag_item.id }}" {% if tag_item.id|stringformat:"s" in tag_filters %}selected{% endif %}>
+            {{ tag_item.name }}
           </option>
         {% endfor %}
       </select>
@@ -101,6 +110,9 @@
         <a href="{% url 'inventory:asset-list' %}" id="asset-filter-reset" class="inline-flex h-[38px] items-center rounded border border-slate-300 px-4 text-sm hover:bg-slate-100">
           Reset
         </a>
+        {% if has_filters %}
+          <span class="self-center text-xs text-slate-500">Filters active</span>
+        {% endif %}
       </div>
     </div>
   </form>

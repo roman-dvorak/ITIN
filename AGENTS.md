@@ -42,6 +42,7 @@ Core entities:
 * **IPAddress** & **Network** - IP address management with VLAN support
 * **AssetOS** & **OSFamily** - multiple OS records per asset with support status tracking
 * **GuestDevice** - self-service guest device registration with approval workflow
+* **Software** / **AssetSoftware** / **SoftwareLicense** - software catalog, installations per asset and shared multi-seat licenses (seats used = active installations referencing the license)
 * **NetworkApprovalRequest** - network access approval workflow
 * **UserProfile** - extended user metadata (synced from O365)
 
@@ -51,6 +52,7 @@ Important patterns:
 * Locations use `path_cache` for efficient hierarchy queries
 * MAC addresses are normalized to lowercase with colons
 * Use `simple_history` for audit trail on Asset model
+* `commissioning_date` is the hardware acquisition date: maintained manually / via CSV import, never taken from Entra (its registration date is the tenant join date)
 
 ---
 

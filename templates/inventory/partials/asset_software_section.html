@@ -49,7 +49,20 @@
                 {% else %}<span class="text-slate-400">-</span>{% endif %}
               </td>
               <td class="px-2 py-1">{{ entry.version|default:"-" }}</td>
-              {% if software_can_edit %}<td class="px-2 py-1 font-mono">{{ entry.license_key|default:"-" }}</td>{% endif %}
+              {% if software_can_edit %}
+                <td class="px-2 py-1">
+                  {% if entry.license %}
+                    <div class="flex flex-wrap items-center gap-1">
+                      <span class="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800" title="Shared license">{{ entry.license.label }}</span>
+                      <span class="{% if entry.license.is_over_allocated %}text-red-600{% else %}text-slate-500{% endif %}" title="Used / purchased seats">{{ entry.license.usage_label }}</span>
+                      {% if entry.license.is_expired %}<span class="rounded bg-red-100 px-1 text-red-700">expired {{ entry.license.valid_until|date:"Y-m-d" }}</span>{% elif entry.license.expires_soon %}<span class="rounded bg-amber-50 px-1 text-amber-700">expires {{ entry.license.valid_until|date:"Y-m-d" }}</span>{% endif %}
+                    </div>
+                    {% if entry.license.license_key %}<div class="mt-0.5 font-mono text-slate-600">{{ entry.license.license_key }}</div>{% endif %}
+                  {% endif %}
+                  {% if entry.license_key %}<div class="font-mono">{{ entry.license_key }}</div>{% endif %}
+                  {% if not entry.license and not entry.license_key %}<span class="text-slate-400">-</span>{% endif %}
+                </td>
+              {% endif %}
               <td class="px-2 py-1">
                 {% if entry.notes %}<div class="whitespace-pre-line">{{ entry.notes }}</div>{% endif %}
                 {% if entry.metadata %}

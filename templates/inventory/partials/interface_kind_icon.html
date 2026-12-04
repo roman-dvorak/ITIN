@@ -1,0 +1,6 @@
+{# Ethernet / WiFi / virtual icon of a NetworkInterface. Usage: {% include "inventory/partials/interface_kind_icon.html" with interface=iface size=14 %} #}
+{% with kind=interface.kind px=size|default:14 %}
+  <span class="inline-flex shrink-0 items-center {% if kind == 'wifi' %}text-sky-600{% elif kind == 'ethernet' %}text-slate-700{% elif kind == 'virtual' %}text-violet-500{% else %}text-slate-400{% endif %}" title="{{ interface.kind_label }}" aria-label="{{ interface.kind_label }}">
+    <i data-lucide="{% if kind == 'wifi' %}wifi{% elif kind == 'ethernet' %}ethernet-port{% elif kind == 'virtual' %}layers{% else %}network{% endif %}" style="width: {{ px }}px; height: {{ px }}px;"></i>
+  </span>
+{% endwith %}

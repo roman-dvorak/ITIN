@@ -1,6 +1,7 @@
 {# One asset = one <tbody>, swapped as a whole by HTMX (outerHTML). mode: collapsed | view | edit #}
+{# Hover bubbles: each trigger is its own "group" wrapper; the panel is shown on hover or keyboard focus. #}
 <tbody id="asset-row-{{ asset.id }}">
-  <tr class="{% if mode != 'collapsed' %}bg-blue-50{% endif %}">
+  <tr class="align-top {% if mode != 'collapsed' %}bg-blue-50{% endif %}">
     <td class="px-1 py-1.5 align-top">
       <button
         type="button"
@@ -14,13 +15,15 @@
         <i data-lucide="{% if mode == 'collapsed' %}chevron-right{% else %}chevron-down{% endif %}" style="width: 14px; height: 14px;"></i>
       </button>
     </td>
+
+    {# Hostname #}
     <td class="px-3 py-1.5">
-      <div class="flex items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-1.5">
         <div class="group relative">
           <a href="{% url 'inventory:asset-detail' asset.id %}" class="font-medium text-slate-900 hover:text-blue-700">
             {{ asset.name|default:"(no hostname)" }}
           </a>
-          <div class="pointer-events-none invisible absolute left-0 top-full z-20 mt-1 w-72 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow group-hover:visible">
+          <div class="pointer-events-none invisible absolute left-0 top-full z-30 mt-1 w-72 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow-lg group-hover:visible group-focus-within:visible">
             <p class="font-semibold text-slate-900">{{ asset.name|default:"(no hostname)" }}</p>
             <p>Type: {{ asset.get_asset_type_display }}</p>
             <p>Status: {{ asset.get_status_display }}</p>
@@ -28,130 +31,246 @@
             <p>Manufacturer/Model: {{ asset.manufacturer|default:"-" }} / {{ asset.model|default:"-" }}</p>
             <p>Serial: {{ asset.serial_number|default:"-" }}</p>
             <p>Tag: {{ asset.asset_tag|default:"-" }}</p>
+            <p>Location: {{ asset.location.path_label|default:"-" }}</p>
           </div>
         </div>
-        <div class="group relative">
-          <span class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-slate-300 bg-white text-[10px] font-semibold text-slate-600">i</span>
-          <div class="pointer-events-none invisible absolute left-0 top-full z-20 mt-1 w-80 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow group-hover:visible">
-            {% if asset.notes %}
-              {{ asset.notes|truncatechars:220 }}
-            {% else %}
-              <span class="text-slate-500">No description.</span>
-            {% endif %}
+        {% if asset.notes %}
+          <div class="group relative">
+            <span tabindex="0" class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-slate-300 bg-white text-[10px] font-semibold text-slate-600" aria-label="Description">i</span>
+            <div class="pointer-events-none invisible absolute left-0 top-full z-30 mt-1 w-80 whitespace-pre-line rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow-lg group-hover:visible group-focus-within:visible">{{ asset.notes|truncatechars:400 }}</div>
           </div>
-        </div>
+        {% endif %}
         {% for tag in asset.tags.all %}
-          <span class="inline-block rounded bg-blue-100 px-1.5 py-0.5 text-[11px] text-blue-800">{{ tag.name }}</span>
+          <a href="{% url 'inventory:asset-list' %}?tag={{ tag.id }}" class="inline-block rounded bg-blue-100 px-1.5 py-0.5 text-[11px] text-blue-800 hover:bg-blue-200" title="{% if tag.description %}{{ tag.description }} – {% endif %}show assets tagged {{ tag.name }}">{{ tag.name }}</a>
         {% endfor %}
       </div>
       {% if asset.notes %}
         <p class="mt-0.5 max-w-[200px] text-[11px] leading-tight text-slate-500" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">{{ asset.notes|truncatechars:120 }}</p>
       {% endif %}
     </td>
+
+    {# Type #}
     <td class="px-3 py-1.5">
-      <div>{{ asset.get_asset_type_display }}</div>
-      {% if asset.serial_number or asset.asset_tag %}
-        <div class="mt-0.5 text-[10px] leading-tight text-slate-500">
-          {% if asset.serial_number %}S/N: {{ asset.serial_number }}{% endif %}
-          {% if asset.serial_number and asset.asset_tag %}<br>{% endif %}
-          {% if asset.asset_tag %}Tag: {{ asset.asset_tag }}{% endif %}
-        </div>
-      {% endif %}
-    </td>
-    <td class="px-3 py-1.5">
-      {% if asset.owner %}
-        <a href="{% url 'inventory:user-detail' asset.owner.id %}" class="hover:text-blue-700">
-        {% if asset.owner.first_name or asset.owner.last_name %}
-          {{ asset.owner.first_name }} {{ asset.owner.last_name }}
-        {% else %}
-          {{ asset.owner.email }}
+      <div class="group relative inline-block">
+        <div class="cursor-default">{{ asset.get_asset_type_display }}</div>
+        {% if asset.serial_number or asset.asset_tag %}
+          <div class="mt-0.5 text-[10px] leading-tight text-slate-500">
+            {% if asset.serial_number %}S/N: {{ asset.serial_number }}{% endif %}
+            {% if asset.serial_number and asset.asset_tag %}<br>{% endif %}
+            {% if asset.asset_tag %}Tag: {{ asset.asset_tag }}{% endif %}
+          </div>
         {% endif %}
-        </a>
-      {% else %}
-        <span class="text-slate-500">Unassigned</span>
-      {% endif %}
+        {% if asset.manufacturer or asset.model %}
+          <div class="pointer-events-none invisible absolute left-0 top-full z-30 mt-1 w-60 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow-lg group-hover:visible">
+            <p><span class="text-slate-500">Manufacturer:</span> {{ asset.manufacturer|default:"-" }}</p>
+            <p><span class="text-slate-500">Model:</span> {{ asset.model|default:"-" }}</p>
+          </div>
+        {% endif %}
+      </div>
+    </td>
+
+    {# Owner #}
+    <td class="px-3 py-1.5">
+      <div class="group relative inline-block">
+        {% if asset.owner %}
+          <a href="{% url 'inventory:user-detail' asset.owner.id %}" class="hover:text-blue-700">
+          {% if asset.owner.first_name or asset.owner.last_name %}
+            {{ asset.owner.first_name }} {{ asset.owner.last_name }}
+          {% else %}
+            {{ asset.owner.email }}
+          {% endif %}
+          </a>
+          <div class="pointer-events-none invisible absolute left-0 top-full z-30 mt-1 w-72 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow-lg group-hover:visible group-focus-within:visible">
+            <p class="font-semibold text-slate-900">{{ asset.owner.get_full_name|default:asset.owner.email }}</p>
+            <p>{{ asset.owner.email }}</p>
+            {% if asset.location %}<p class="mt-1"><span class="text-slate-500">Location:</span> {{ asset.location.path_label }}</p>{% endif %}
+          </div>
+        {% else %}
+          <span class="text-slate-500">Unassigned</span>
+        {% endif %}
+      </div>
       {% if asset.location %}
         <div class="mt-0.5 text-[10px] leading-tight text-slate-500">{{ asset.location.path_label }}</div>
       {% endif %}
     </td>
+
+    {# Status + lifecycle + approval #}
     <td class="px-3 py-1.5">
-      <div class="flex items-center gap-1.5">
+      <div class="group relative inline-flex items-center gap-1.5">
         <span>{{ asset.get_status_display }}</span>
         {% if asset.lifecycle_dashoffset is not None %}
-          <div class="relative inline-block" title="Lifecycle: {{ asset.lifecycle_percentage }}%">
-            <svg width="20" height="20" viewBox="0 0 20 20" class="inline-block">
-              <circle cx="10" cy="10" r="8" fill="none" stroke="#e5e7eb" stroke-width="2"/>
-              <circle
-                cx="10" cy="10" r="8" fill="none"
-                stroke="{{ asset.lifecycle_color }}"
-                stroke-width="2"
-                stroke-dasharray="50.27"
-                stroke-dashoffset="{{ asset.lifecycle_dashoffset }}"
-                transform="rotate(-90 10 10)"
-              />
-            </svg>
-          </div>
+          <svg width="20" height="20" viewBox="0 0 20 20" class="inline-block" aria-label="Lifecycle {{ asset.lifecycle_percentage }}%">
+            <circle cx="10" cy="10" r="8" fill="none" stroke="#e5e7eb" stroke-width="2"/>
+            <circle
+              cx="10" cy="10" r="8" fill="none"
+              stroke="{{ asset.lifecycle_color }}"
+              stroke-width="2"
+              stroke-dasharray="50.27"
+              stroke-dashoffset="{{ asset.lifecycle_dashoffset }}"
+              transform="rotate(-90 10 10)"
+            />
+          </svg>
         {% else %}
-          <div class="relative inline-block" title="Lifecycle unknown">
-            <svg width="20" height="20" viewBox="0 0 20 20" class="inline-block">
-              <circle cx="10" cy="10" r="8" fill="none" stroke="#e5e7eb" stroke-width="2"/>
-              <text x="10" y="14" text-anchor="middle" font-size="11" fill="#9ca3af">?</text>
-            </svg>
-          </div>
+          <svg width="20" height="20" viewBox="0 0 20 20" class="inline-block" aria-label="Lifecycle unknown">
+            <circle cx="10" cy="10" r="8" fill="none" stroke="#e5e7eb" stroke-width="2"/>
+            <text x="10" y="14" text-anchor="middle" font-size="11" fill="#9ca3af">?</text>
+          </svg>
         {% endif %}
         {% if asset.os_unsupported %}
-          <i data-lucide="alert-circle" class="inline-block" style="width: 16px; height: 16px; color: #ef4444;" title="Unsupported OS"></i>
+          <i data-lucide="alert-circle" class="inline-block" style="width: 16px; height: 16px; color: #ef4444;"></i>
         {% endif %}
         {% if asset.approval_status_display == 'APPROVED' %}
-          <i data-lucide="shield-check" class="inline-block" style="width: 16px; height: 16px; color: #10b981;" title="Network approved"></i>
+          <i data-lucide="shield-check" class="inline-block" style="width: 16px; height: 16px; color: #10b981;"></i>
         {% elif asset.approval_status_display == 'PENDING' %}
-          <i data-lucide="shield-question" class="inline-block" style="width: 16px; height: 16px; color: #f59e0b;" title="Approval pending"></i>
+          <i data-lucide="shield-question" class="inline-block" style="width: 16px; height: 16px; color: #f59e0b;"></i>
         {% elif asset.approval_status_display == 'REJECTED' %}
-          <i data-lucide="shield-x" class="inline-block" style="width: 16px; height: 16px; color: #ef4444;" title="Approval rejected"></i>
+          <i data-lucide="shield-x" class="inline-block" style="width: 16px; height: 16px; color: #ef4444;"></i>
         {% elif asset.approval_status_display == 'REVOKED' %}
-          <i data-lucide="shield-off" class="inline-block" style="width: 16px; height: 16px; color: #64748b;" title="Approval revoked"></i>
+          <i data-lucide="shield-off" class="inline-block" style="width: 16px; height: 16px; color: #64748b;"></i>
         {% endif %}
+        <div class="pointer-events-none invisible absolute left-0 top-full z-30 mt-1 w-64 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow-lg group-hover:visible">
+          <p><span class="text-slate-500">Status:</span> {{ asset.get_status_display }}</p>
+          <p><span class="text-slate-500">Commissioned:</span> {{ asset.commissioning_date|date:"Y-m-d"|default:"unknown" }}</p>
+          <p><span class="text-slate-500">End of lifetime:</span> {{ asset.end_of_lifetime_date|date:"Y-m-d"|default:"unknown" }}</p>
+          {% if asset.lifecycle_percentage is not None %}<p><span class="text-slate-500">Lifecycle used:</span> {{ asset.lifecycle_percentage }}%</p>{% endif %}
+          {% if asset.os_unsupported %}<p class="mt-1 text-red-600">Runs an unsupported OS.</p>{% endif %}
+          <p class="mt-1"><span class="text-slate-500">Network approval:</span> {{ asset.approval_status_display|default:"not requested"|lower|capfirst }}</p>
+          <p><span class="text-slate-500">Last checked:</span> {% if asset.last_checked_at %}{{ asset.last_checked_at|date:"Y-m-d H:i" }}{% else %}never{% endif %}</p>
+        </div>
       </div>
     </td>
+
+    {# Activity #}
     <td class="px-3 py-1.5">
-      <span class="inline-block rounded px-2 py-0.5 text-[11px] font-medium" style="background-color: {{ asset.activity_color }}1a; color: {{ asset.activity_color }};">{{ asset.activity_status }}</span>
-    </td>
-    <td class="px-3 py-1.5">
-      {% with os=asset.asset_os %}
-        {% if os %}
-          <div>{{ os.family.name_flavor }}</div>
-          {% if os.version %}
-            <div class="mt-0.5 text-[11px] text-slate-500">{{ os.version }}</div>
+      <div class="group relative inline-block">
+        <span class="inline-block rounded px-2 py-0.5 text-[11px] font-medium" style="background-color: {{ asset.activity_color }}1a; color: {{ asset.activity_color }};">{{ asset.activity_status }}</span>
+        <div class="pointer-events-none invisible absolute left-0 top-full z-30 mt-1 w-52 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow-lg group-hover:visible">
+          {% if asset.last_seen %}
+            <p><span class="text-slate-500">Last seen:</span> {{ asset.last_seen|date:"Y-m-d H:i" }}</p>
+            <p class="text-slate-500">({{ asset.last_seen|timesince }} ago)</p>
+          {% else %}
+            <p class="text-slate-500">Never seen (no Entra sign-in recorded).</p>
           {% endif %}
-        {% else %}
-          <span class="text-slate-400">Not set</span>
-        {% endif %}
-      {% endwith %}
+        </div>
+      </div>
     </td>
+
+    {# OS: every OS record, so dual boot machines show all systems #}
     <td class="px-3 py-1.5">
-      <div class="flex flex-wrap items-center gap-1">
-        {% for mac in asset.mac_preview %}
-          <span class="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">{{ mac }}</span>
+      {% if asset.os_list %}
+        <div class="group relative inline-block">
+          <div class="space-y-0.5">
+            {% for os in asset.os_list %}
+              <div class="{% if not forloop.first %}border-t border-dashed border-slate-200 pt-0.5{% endif %}">
+                <div class="{% if os.family.support_status == 'UNSUPPORTED' %}text-red-700{% endif %}">{{ os.family.name_flavor }}</div>
+                {% if os.version %}<div class="text-[11px] text-slate-500">{{ os.version }}</div>{% endif %}
+              </div>
+            {% endfor %}
+          </div>
+          {% if asset.os_list|length > 1 %}
+            <span class="mt-0.5 inline-block rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800">Dual boot · {{ asset.os_list|length }} OS</span>
+          {% endif %}
+          <div class="pointer-events-none invisible absolute left-0 top-full z-30 mt-1 w-72 space-y-1.5 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow-lg group-hover:visible">
+            {% for os in asset.os_list %}
+              <div>
+                <p class="font-semibold text-slate-900">{{ os.family.name_flavor }}{% if os.version %} {{ os.version }}{% endif %}</p>
+                {% if os.patch_level %}<p><span class="text-slate-500">Patch:</span> {{ os.patch_level }}</p>{% endif %}
+                <p><span class="text-slate-500">Support:</span> {{ os.get_support_state_display }}{% if os.family.support_status == 'UNSUPPORTED' %} <span class="text-red-600">(vendor: unsupported)</span>{% endif %}</p>
+                <p><span class="text-slate-500">Auto updates:</span> {% if os.auto_updates_enabled %}on{% else %}off{% endif %}</p>
+              </div>
+            {% endfor %}
+          </div>
+        </div>
+      {% else %}
+        <span class="text-slate-400">Not set</span>
+      {% endif %}
+    </td>
+
+    {# Software #}
+    <td class="px-3 py-1.5">
+      {% if asset.software_list %}
+        <div class="group relative inline-block">
+          <div class="space-y-0.5">
+            {% for entry in asset.software_preview %}
+              <div class="max-w-[160px] truncate">{{ entry.software.name }}{% if entry.version %} <span class="text-slate-500">{{ entry.version }}</span>{% endif %}</div>
+            {% endfor %}
+            {% if asset.software_extra_count %}
+              <span class="inline-block rounded bg-slate-200 px-1.5 py-0.5 font-medium text-slate-700">+{{ asset.software_extra_count }} more</span>
+            {% endif %}
+          </div>
+          <div class="pointer-events-none invisible absolute right-0 top-full z-30 mt-1 w-80 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow-lg group-hover:visible">
+            <p class="mb-1 font-semibold text-slate-900">Software ({{ asset.software_list|length }})</p>
+            <ul class="space-y-0.5">
+              {% for entry in asset.software_list %}
+                <li>
+                  {{ entry.software.name }}{% if entry.version %} <span class="text-slate-500">{{ entry.version }}</span>{% endif %}
+                  {% if entry.software.category %}<span class="ml-1 rounded bg-violet-100 px-1 text-[10px] text-violet-800">{{ entry.software.category.name }}</span>{% endif %}
+                  {% if entry.license %}<span class="ml-1 rounded bg-amber-100 px-1 text-[10px] text-amber-800">{{ entry.license.label }}</span>{% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          </div>
+        </div>
+      {% else %}
+        <span class="text-slate-400">-</span>
+      {% endif %}
+    </td>
+
+    {# MAC addresses with ethernet / wifi icon #}
+    <td class="px-3 py-1.5">
+      <div class="flex flex-col items-start gap-0.5">
+        {% for interface in asset.mac_preview %}
+          <div class="group relative">
+            <span class="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700">
+              {% include "inventory/partials/interface_kind_icon.html" with interface=interface size=12 %}
+              {{ interface.mac_address }}
+            </span>
+            <div class="pointer-events-none invisible absolute right-0 top-full z-30 mt-1 w-64 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow-lg group-hover:visible">
+              <p class="font-semibold text-slate-900">{{ interface.identifier }} <span class="font-normal text-slate-500">({{ interface.kind_label }})</span></p>
+              {% if interface.port %}<p><span class="text-slate-500">Port:</span> {{ interface.port.name }} ({{ interface.port.get_port_kind_display }})</p>{% endif %}
+              <p><span class="text-slate-500">MAC:</span> <span class="font-mono">{{ interface.mac_address }}</span></p>
+              {% for ip in interface.ip_addresses.all %}
+                <p><span class="text-slate-500">IP:</span> {{ ip.address }} <span class="text-slate-500">({{ ip.network.name }}, {{ ip.get_status_display }})</span></p>
+              {% empty %}
+                <p class="text-slate-500">No IP address assigned.</p>
+              {% endfor %}
+              {% if interface.notes %}<p class="mt-1 text-slate-600">{{ interface.notes }}</p>{% endif %}
+            </div>
+          </div>
         {% endfor %}
         {% if asset.mac_extra_count %}
-          <span class="rounded bg-slate-200 px-1.5 py-0.5 font-medium text-slate-700">+{{ asset.mac_extra_count }}</span>
+          <div class="group relative">
+            <span tabindex="0" class="inline-block cursor-help rounded bg-slate-200 px-1.5 py-0.5 font-medium text-slate-700">+{{ asset.mac_extra_count }}</span>
+            <div class="pointer-events-none invisible absolute right-0 top-full z-30 mt-1 w-64 space-y-0.5 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow-lg group-hover:visible group-focus-within:visible">
+              {% for interface in asset.mac_extra %}
+                <p class="flex items-center gap-1">
+                  {% include "inventory/partials/interface_kind_icon.html" with interface=interface size=12 %}
+                  <span class="font-medium">{{ interface.identifier }}</span>
+                  <span class="font-mono text-slate-600">{{ interface.mac_address }}</span>
+                </p>
+              {% endfor %}
+            </div>
+          </div>
         {% endif %}
-        {% if not asset.mac_preview and not asset.mac_extra_count %}
+        {% if not asset.mac_interfaces %}
           <span class="text-slate-400">No MAC</span>
         {% endif %}
       </div>
       <p class="mt-0.5 text-[11px] text-slate-500">{{ asset.interfaces.all|length }} iface</p>
     </td>
+
+    {# Groups #}
     <td class="px-3 py-1.5">
       {% for group in asset.groups.all %}
-        <span class="mb-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700">{{ group.name }}</span>
+        <span class="mb-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700" {% if group.description %}title="{{ group.description }}"{% endif %}>{{ group.name }}</span>
       {% empty %}
         <span class="text-slate-400">No groups</span>
       {% endfor %}
-    </td>  </tr>
+    </td>
+  </tr>
   {% if mode != 'collapsed' %}
     <tr>
-      <td colspan="9" class="border-t border-slate-200 bg-slate-50 px-4 py-3">
+      <td colspan="10" class="border-t border-slate-200 bg-slate-50 px-4 py-3">
         {% if mode == 'edit' %}
           {% include "inventory/partials/asset_table_row_edit.html" %}
         {% else %}
