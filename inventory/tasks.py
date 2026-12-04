@@ -357,18 +357,10 @@ def _update_asset_entra_metadata(asset, entra_data: dict, deep_update: bool = Fa
                     except (ValueError, TypeError) as e:
                         logger.warning(f"Failed to parse last_sign_in for {asset.name}: {e}")
             
-            # Update commissioning_date from registration_date_time
-            if not asset.commissioning_date and "registration_date_time" in entra_data:
-                reg_date_str = entra_data["registration_date_time"]
-                if reg_date_str:
-                    try:
-                        # Parse datetime and extract date
-                        reg_datetime = datetime.fromisoformat(reg_date_str)
-                        asset.commissioning_date = reg_datetime.date()
-                        update_fields.append("commissioning_date")
-                    except (ValueError, TypeError) as e:
-                        logger.warning(f"Failed to parse registration_date for {asset.name}: {e}")
-            
+            # commissioning_date is intentionally NOT taken from Entra: registration_date_time
+            # is the day the device joined the tenant, not the day the hardware was acquired.
+            # It is maintained manually / imported from inventory lists (CSV import).
+
             # Update hostname from display_name
             if "display_name" in entra_data and entra_data["display_name"]:
                 new_name = entra_data["display_name"]

@@ -1,6 +1,6 @@
 from django import forms
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 
 from .access import assignable_locations_for_user
@@ -18,6 +18,7 @@ from .models import (
     Port,
     Software,
     SoftwareCategory,
+    SoftwareLicense,
     normalize_mac,
     validate_mac,
 )
@@ -275,6 +276,14 @@ class AssetQuickEditForm(AssetEditForm):
         interface.save()
 
 
+class SoftwareLicenseChoiceField(forms.ModelChoiceField):
+    def label_from_instance(self, obj):
+        parts = [f"{obj.software.name} – {obj.label}", f"[{obj.usage_label}]"]
+        if obj.is_expired:
+            parts.append("(expired)")
+        return " ".join(parts)
+
+
 class AssetSoftwareForm(forms.ModelForm):
     """Installed software entry. The name is matched (case-insensitive) against the
     software catalog; unknown names create a new catalog entry."""
@@ -286,23 +295,45 @@ class AssetSoftwareForm(forms.ModelForm):
         label="Category",
         empty_label="(keep / none)",
     )
+    license = SoftwareLicenseChoiceField(
+        queryset=SoftwareLicense.objects.none(),
+        required=False,
+        label="Shared license",
+        empty_label="(none)",
+    )
 
     class Meta:
         model = AssetSoftware
-        fields = ("version", "license_key", "notes", "metadata")
+        fields = ("version", "license", "license_key", "notes", "metadata")
         widgets = {
             "notes": forms.Textarea(attrs={"rows": 2}),
             "metadata": forms.Textarea(attrs={"rows": 2}),
         }
+        labels = {"license_key": "Individual license key"}
 
-    field_order = ("name", "category", "version", "license_key", "notes", "metadata")
+    field_order = ("name", "category", "version", "license", "license_key", "notes", "metadata")
 
     def __init__(self, *args, asset, **kwargs):
         super().__init__(*args, **kwargs)
         self.asset = asset
         self.fields["category"].queryset = SoftwareCategory.objects.filter(active=True)
+        licenses = SoftwareLicense.objects.filter(active=True)
+        if self.instance.pk and self.instance.license_id:
+            # Keep the current license selectable even after it was deactivated.
+            licenses = SoftwareLicense.objects.filter(
+                models.Q(active=True) | models.Q(pk=self.instance.license_id)
+            )
+        self.fields["license"].queryset = (
+            licenses.select_related("software")
+            .annotate(
+                used_seats_annotated=models.Count("installations", filter=models.Q(installations__active=True))
+            )
+            .order_by("software__name", "name", "id")
+        )
+        self.fields["license"].help_text = "Multi-license with a seat count; managed on the Licenses page."
+        self.fields["license_key"].help_text = "Only for a key that belongs to this installation alone."
         self.fields["metadata"].required = False
-        self.fields["metadata"].help_text = 'JSON, e.g. {"seats": 5, "expires": "2027-01-31"}'
+        self.fields["metadata"].help_text = 'JSON, e.g. {"edition": "Pro"}'
         if self.instance.pk:
             self.fields["name"].initial = self.instance.software.name
             self.fields["category"].initial = self.instance.software.category_id
@@ -325,6 +356,28 @@ class AssetSoftwareForm(forms.ModelForm):
             raise forms.ValidationError("Metadata must be a JSON object.")
         return value
 
+    def clean(self):
+        cleaned = super().clean()
+        name = cleaned.get("name")
+        license = cleaned.get("license")
+        if name and license and license.software.name.lower() != name.lower():
+            self.add_error(
+                "license",
+                f"This license belongs to {license.software.name}. Pick a license of {name} or change the name.",
+            )
+        return cleaned
+
+    def _post_clean(self):
+        # The software FK is resolved from the typed name only in save(); give the model
+        # validation (license/software match, free seats) the existing catalog entry.
+        name = self.cleaned_data.get("name")
+        if name and not self.errors:
+            software = Software.objects.filter(name__iexact=name).first()
+            if software is not None:
+                self.instance.software = software
+        self.instance.asset = self.asset
+        super()._post_clean()
+
     def save(self, commit=True):
         name = self.cleaned_data["name"]
         category = self.cleaned_data.get("category")
@@ -336,6 +389,61 @@ class AssetSoftwareForm(forms.ModelForm):
             if commit:
                 entry.save()
         return entry
+
+
+class SoftwareLicenseForm(forms.ModelForm):
+    """Create / edit a shared license. The software is picked by name from the catalog;
+    an unknown name creates a new catalog entry."""
+
+    software_name = forms.CharField(max_length=200, label="Software")
+
+    class Meta:
+        model = SoftwareLicense
+        fields = ("name", "license_key", "seats", "valid_from", "valid_until", "notes", "active")
+        widgets = {
+            "valid_from": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
+            "valid_until": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
+            "notes": forms.Textarea(attrs={"rows": 3}),
+        }
+        labels = {"name": "Label"}
+
+    field_order = ("software_name", "name", "license_key", "seats", "valid_from", "valid_until", "notes", "active")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.pk:
+            self.fields["software_name"].initial = self.instance.software.name
+        apply_base_field_styles(self.fields)
+        self.fields["software_name"].widget.attrs.update(
+            {"list": "license-software-names", "autocomplete": "off", "placeholder": "Start typing..."}
+        )
+        self.fields["seats"].widget.attrs["placeholder"] = "unlimited"
+
+    def clean_software_name(self):
+        name = " ".join(self.cleaned_data["software_name"].split())
+        if not name:
+            raise forms.ValidationError("Software is required.")
+        if self.instance.pk and self.instance.software.name.lower() != name.lower():
+            if self.instance.installations.filter(active=True).exists():
+                raise forms.ValidationError(
+                    "The software cannot be changed while installations use this license."
+                )
+        return name
+
+    def _post_clean(self):
+        name = self.cleaned_data.get("software_name")
+        if name:
+            # Unsaved placeholder is enough for model validation; save() resolves the real entry.
+            self.instance.software = Software.objects.filter(name__iexact=name).first() or Software(name=name)
+        super()._post_clean()
+
+    def save(self, commit=True):
+        with transaction.atomic():
+            license = super().save(commit=False)
+            license.software = Software.resolve(self.cleaned_data["software_name"])
+            if commit:
+                license.save()
+        return license
 
 
 class AssetOSFeaturesForm(forms.ModelForm):

@@ -19,6 +19,7 @@ from .models import (
     Port,
     Software,
     SoftwareCategory,
+    SoftwareLicense,
     normalize_mac,
     validate_mac,
 )
@@ -368,6 +369,7 @@ class IPAddressNestedSerializer(serializers.ModelSerializer):
 
 class InterfaceNestedSerializer(serializers.ModelSerializer):
     ips = serializers.SerializerMethodField()
+    kind = serializers.CharField(read_only=True, help_text="wifi | ethernet | virtual | other")
 
     class Meta:
         model = NetworkInterface
@@ -375,6 +377,7 @@ class InterfaceNestedSerializer(serializers.ModelSerializer):
             "id",
             "identifier",
             "mac_address",
+            "kind",
             "active",
             "notes",
             "ips",
@@ -402,6 +405,7 @@ class NetworkInterfaceListSerializer(serializers.ModelSerializer):
     asset_name = serializers.CharField(source="asset.name", read_only=True)
     port_name = serializers.SerializerMethodField()
     port_kind = serializers.SerializerMethodField()
+    kind = serializers.CharField(read_only=True, help_text="wifi | ethernet | virtual | other")
     active_ip = serializers.SerializerMethodField()
     ip_history = serializers.SerializerMethodField()
 
@@ -414,6 +418,7 @@ class NetworkInterfaceListSerializer(serializers.ModelSerializer):
             "port",
             "port_name",
             "port_kind",
+            "kind",
             "identifier",
             "mac_address",
             "active",
@@ -1220,6 +1225,7 @@ class GroupMembershipSerializer(serializers.Serializer):
 class AssetSoftwareSerializer(serializers.ModelSerializer):
     name = serializers.CharField(source="software.name", read_only=True)
     category = serializers.SerializerMethodField()
+    license = serializers.SerializerMethodField()
 
     class Meta:
         model = AssetSoftware
@@ -1228,6 +1234,7 @@ class AssetSoftwareSerializer(serializers.ModelSerializer):
             "name",
             "category",
             "version",
+            "license",
             "license_key",
             "notes",
             "metadata",
@@ -1239,6 +1246,19 @@ class AssetSoftwareSerializer(serializers.ModelSerializer):
     def get_category(self, obj) -> str | None:
         category = obj.software.category
         return category.name if category else None
+
+    def get_license(self, obj) -> dict | None:
+        """Shared (multi) license the installation consumes a seat of."""
+        license = obj.license
+        if license is None:
+            return None
+        return {
+            "id": license.pk,
+            "label": license.label,
+            "license_key": license.license_key,
+            "seats": license.seats,
+            "valid_until": license.valid_until.isoformat() if license.valid_until else None,
+        }
 
 
 class AssetSoftwareCreateSerializer(serializers.Serializer):
@@ -1257,6 +1277,13 @@ class AssetSoftwareCreateSerializer(serializers.Serializer):
     )
     version = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
     license_key = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    license = serializers.PrimaryKeyRelatedField(
+        queryset=SoftwareLicense.objects.select_related("software"),
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text="ID of a shared (multi) license; it must belong to the same software and have a free seat.",
+    )
     notes = serializers.CharField(required=False, allow_blank=True, default="")
     metadata = serializers.JSONField(required=False, default=dict)
 
@@ -1281,6 +1308,7 @@ class AssetSoftwareCreateSerializer(serializers.Serializer):
                 asset=asset,
                 software=software,
                 version=validated_data["version"],
+                license=validated_data.get("license"),
                 license_key=validated_data["license_key"],
                 notes=validated_data["notes"],
                 metadata=validated_data["metadata"],

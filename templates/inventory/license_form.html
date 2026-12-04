@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}{% if license %}Edit license{% else %}New license{% endif %} | IT Asset Tracker{% endblock %}
+
+{% block content %}
+  <div class="mb-6 flex items-center justify-between">
+    <div>
+      <h1 class="text-2xl font-semibold">{% if license %}Edit license: {{ license }}{% else %}New license{% endif %}</h1>
+      <p class="text-sm text-slate-600">A multi-license is bought once for several seats and shares one license number. Assign it to installed software on the asset card.</p>
+    </div>
+    <a href="{% url 'inventory:license-list' %}" class="rounded border border-slate-300 px-3 py-2 text-sm hover:bg-slate-100">Back to licenses</a>
+  </div>
+
+  <section class="max-w-3xl rounded-lg border border-slate-200 bg-white p-4">
+    <form method="post">
+      {% csrf_token %}
+      {% if form.non_field_errors %}
+        <div class="mb-3 rounded border border-red-200 bg-red-50 p-2 text-sm text-red-700">{{ form.non_field_errors }}</div>
+      {% endif %}
+      <div class="grid grid-cols-1 gap-3 text-sm md:grid-cols-2">
+        {% for field in form %}
+          <div class="{% if field.name == 'notes' %}md:col-span-2{% endif %}">
+            {% if field.name == 'active' %}
+              <label class="flex items-center gap-2 font-semibold text-slate-700">{{ field }} Active</label>
+            {% else %}
+              <label for="{{ field.id_for_label }}" class="mb-1 block font-semibold text-slate-700">{{ field.label }}</label>
+              {{ field }}
+            {% endif %}
+            {% if field.help_text %}<p class="mt-0.5 text-xs text-slate-500">{{ field.help_text }}</p>{% endif %}
+            {% for error in field.errors %}<p class="mt-0.5 text-xs text-red-600">{{ error }}</p>{% endfor %}
+          </div>
+        {% endfor %}
+      </div>
+      {% if license %}
+        <p class="mt-3 text-sm text-slate-600">Seats in use: <strong>{{ license.usage_label }}</strong>. Deactivating the license keeps its installations; it can no longer be assigned to new ones.</p>
+      {% endif %}
+      <div class="mt-4 flex items-center gap-2">
+        <button type="submit" class="rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700">Save license</button>
+        <a href="{% url 'inventory:license-list' %}" class="rounded border border-slate-300 px-4 py-2 text-sm hover:bg-slate-100">Cancel</a>
+      </div>
+      <datalist id="license-software-names">
+        {% for name in software_names %}<option value="{{ name }}"></option>{% endfor %}
+      </datalist>
+    </form>
+  </section>
+{% endblock %}

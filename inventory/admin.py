@@ -20,6 +20,7 @@ from .models import (
     Port,
     Software,
     SoftwareCategory,
+    SoftwareLicense,
     TaskRun,
     UserProfile,
 )
@@ -74,8 +75,8 @@ class AssetOSInline(admin.StackedInline):
 class AssetSoftwareInline(admin.TabularInline):
     model = AssetSoftware
     extra = 0
-    autocomplete_fields = ("software",)
-    fields = ("software", "version", "license_key", "notes", "active")
+    autocomplete_fields = ("software", "license")
+    fields = ("software", "version", "license", "license_key", "notes", "active")
 
 
 @admin.register(Asset)
@@ -214,9 +215,28 @@ class SoftwareAdmin(admin.ModelAdmin):
         return obj._installation_count
 
 
+@admin.register(SoftwareLicense)
+class SoftwareLicenseAdmin(admin.ModelAdmin):
+    list_display = ("software", "name", "license_key", "seats", "used_seats_display", "valid_until", "active")
+    list_filter = ("active", "software__category")
+    search_fields = ("software__name", "name", "license_key")
+    autocomplete_fields = ("software",)
+
+    def get_queryset(self, request):
+        from django.db.models import Count, Q
+
+        return super().get_queryset(request).annotate(
+            used_seats_annotated=Count("installations", filter=Q(installations__active=True))
+        )
+
+    @admin.display(description="Used seats", ordering="used_seats_annotated")
+    def used_seats_display(self, obj):
+        return obj.used_seats_annotated
+
+
 @admin.register(AssetSoftware)
 class AssetSoftwareAdmin(admin.ModelAdmin):
-    list_display = ("software", "version", "asset", "active", "updated_at")
+    list_display = ("software", "version", "asset", "license", "active", "updated_at")
     list_filter = ("software__category", "active")
-    search_fields = ("software__name", "asset__name", "version", "license_key")
-    autocomplete_fields = ("asset", "software")
+    search_fields = ("software__name", "asset__name", "version", "license_key", "license__license_key")
+    autocomplete_fields = ("asset", "software", "license")

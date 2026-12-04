@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+
+{% block title %}Licenses | IT Asset Tracker{% endblock %}
+
+{% block content %}
+  <div class="mb-6 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+    <div>
+      <h1 class="text-2xl font-semibold">Software licenses</h1>
+      <p class="text-sm text-slate-600">Shared (multi) licenses: one license number used by several installations. Seats in use are counted from the installed software.</p>
+    </div>
+    <div class="flex items-center gap-2">
+      {% if can_access_admin and request.user.is_superuser %}
+        <a href="{% url 'admin:inventory_softwarelicense_changelist' %}" class="rounded border border-slate-300 px-3 py-2 text-sm hover:bg-slate-100">Admin</a>
+      {% endif %}
+      <a href="{% url 'inventory:license-create' %}" class="rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700">New license</a>
+    </div>
+  </div>
+
+  <form method="get" class="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-3">
+    <input type="text" name="q" value="{{ query }}" placeholder="Search software, label or key..." aria-label="Search" class="h-[38px] w-full max-w-sm rounded border border-slate-300 px-3 text-sm">
+    <label class="flex items-center gap-2 text-sm text-slate-700">
+      <input type="checkbox" name="inactive" value="1" {% if show_inactive %}checked{% endif %} class="h-4 w-4 rounded border-slate-300">
+      Show inactive
+    </label>
+    <button type="submit" class="inline-flex h-[38px] items-center rounded bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-700">Filter</button>
+  </form>
+
+  <div class="rounded-lg border border-slate-200 bg-white">
+    <table class="min-w-full divide-y divide-slate-200 text-sm">
+      <thead class="bg-slate-50">
+        <tr>
+          <th class="px-3 py-2 text-left font-medium text-slate-600">Software</th>
+          <th class="px-3 py-2 text-left font-medium text-slate-600">License</th>
+          <th class="px-3 py-2 text-left font-medium text-slate-600">Seats</th>
+          <th class="px-3 py-2 text-left font-medium text-slate-600">Validity</th>
+          <th class="px-3 py-2 text-left font-medium text-slate-600">Used by</th>
+          <th class="px-3 py-2"></th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100">
+        {% for license in licenses %}
+          <tr class="align-top {% if not license.active %}bg-slate-50 text-slate-500{% endif %}">
+            <td class="px-3 py-2">
+              <div class="font-medium text-slate-900">{{ license.software.name }}</div>
+              {% if license.software.category %}<span class="rounded bg-violet-100 px-1.5 py-0.5 text-xs text-violet-800">{{ license.software.category.name }}</span>{% endif %}
+            </td>
+            <td class="px-3 py-2">
+              <div>{{ license.name|default:"-" }}</div>
+              {% if license.license_key %}<div class="font-mono text-xs text-slate-600">{{ license.license_key }}</div>{% endif %}
+              {% if not license.active %}<span class="rounded bg-slate-200 px-1.5 py-0.5 text-xs text-slate-600">inactive</span>{% endif %}
+            </td>
+            <td class="px-3 py-2">
+              <div class="{% if license.is_over_allocated %}font-semibold text-red-700{% endif %}">
+                {% if license.seats %}{{ license.used_seats }} / {{ license.seats }}{% else %}{{ license.used_seats }} / unlimited{% endif %}
+              </div>
+              {% if license.usage_percent is not None %}
+                <div class="mt-1 h-1.5 w-24 rounded bg-slate-200" role="img" aria-label="{{ license.usage_percent }}% of seats used">
+                  <div class="h-1.5 rounded {% if license.is_over_allocated %}bg-red-500{% elif license.usage_percent >= 90 %}bg-amber-500{% else %}bg-emerald-500{% endif %}" style="width: {{ license.usage_percent }}%"></div>
+                </div>
+              {% endif %}
+              {% if license.is_over_allocated %}<div class="mt-0.5 text-xs text-red-700">Over-allocated</div>
+              {% elif license.free_seats is not None %}<div class="mt-0.5 text-xs text-slate-500">{{ license.free_seats }} free</div>{% endif %}
+            </td>
+            <td class="px-3 py-2">
+              {% if license.valid_from or license.valid_until %}
+                <div>{{ license.valid_from|date:"Y-m-d"|default:"…" }} – {{ license.valid_until|date:"Y-m-d"|default:"perpetual" }}</div>
+              {% else %}
+                <div class="text-slate-500">Perpetual</div>
+              {% endif %}
+              {% if license.is_expired %}<span class="rounded bg-red-100 px-1.5 py-0.5 text-xs text-red-700">Expired</span>
+              {% elif license.expires_soon %}<span class="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800">Expires in {{ license.valid_until|timeuntil }}</span>{% endif %}
+            </td>
+            <td class="px-3 py-2">
+              {% if license.visible_installations %}
+                <details>
+                  <summary class="cursor-pointer text-slate-700">{{ license.visible_installations|length }} asset{{ license.visible_installations|length|pluralize }}</summary>
+                  <ul class="mt-1 space-y-0.5 text-xs">
+                    {% for entry in license.visible_installations %}
+                      <li><a href="{% url 'inventory:asset-detail' entry.asset_id %}" class="text-blue-700 hover:underline">{{ entry.asset.name|default:"(no hostname)" }}</a>{% if entry.version %} <span class="text-slate-500">{{ entry.version }}</span>{% endif %}</li>
+                    {% endfor %}
+                  </ul>
+                </details>
+              {% elif not license.hidden_installation_count %}
+                <span class="text-slate-400">Not used</span>
+              {% endif %}
+              {% if license.hidden_installation_count %}
+                <div class="text-xs text-slate-500">+{{ license.hidden_installation_count }} on assets you cannot see</div>
+              {% endif %}
+            </td>
+            <td class="whitespace-nowrap px-3 py-2 text-right">
+              <a href="{% url 'inventory:license-edit' license.pk %}" class="rounded border border-slate-300 px-2 py-1 text-xs hover:bg-slate-100">Edit</a>
+            </td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="6" class="px-3 py-3 text-slate-500">No licenses yet. Create one and assign it to installed software on the asset card.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endblock %}

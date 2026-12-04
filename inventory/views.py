@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+from datetime import date, datetime
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model
@@ -15,6 +16,7 @@ from django.views import View
 from django.views.generic import DetailView, ListView, TemplateView
 
 from .access import can_edit_asset, visible_assets_for_user, visible_locations_for_user
+from .asset_export import AssetExport, normalize_import_row, with_export_related
 from .forms import (
     AssetEditForm,
     AssetQuickEditForm,
@@ -27,10 +29,13 @@ from .forms import (
     PortInterfaceCreateForm,
     PortInterfaceEditForm,
     QuickPortInterfaceForm,
+    SoftwareLicenseForm,
 )
 from .models import (
     Asset,
     AssetOS,
+    AssetSoftware,
+    AssetTag,
     GuestDevice,
     IPAddress,
     Network,
@@ -41,13 +46,16 @@ from .models import (
     Location,
     Port,
     Software,
+    SoftwareLicense,
     TaskRun,
 )
 
 User = get_user_model()
 
 
-ASSET_EXPORT_COLUMNS = (
+# Columns understood by the CSV/XLSX import. The export (inventory/asset_export.py) writes
+# human-readable labels; the import accepts both these names and the export labels.
+ASSET_IMPORT_COLUMNS = (
     "name",
     "asset_type",
     "status",
@@ -57,10 +65,11 @@ ASSET_EXPORT_COLUMNS = (
     "serial_number",
     "manufacturer",
     "model",
+    "commissioning_date",
     "notes",
     "metadata",
 )
-ASSET_IMPORT_COLUMNS = ASSET_EXPORT_COLUMNS
+COMMISSIONING_DATE_FORMATS = ("%Y-%m-%d", "%Y-%m-%d %H:%M:%S", "%d.%m.%Y", "%d. %m. %Y")
 
 
 def user_can_edit_any_asset(user) -> bool:
@@ -92,6 +101,7 @@ def visible_groups_for_user(user):
 def with_asset_table_related(queryset):
     interface_queryset = (
         NetworkInterface.objects.filter(active=True)
+        .select_related("port")
         .order_by("identifier")
         .prefetch_related(
             Prefetch(
@@ -101,12 +111,18 @@ def with_asset_table_related(queryset):
         )
     )
     latest_approval_qs = NetworkApprovalRequest.objects.order_by("-requested_at")
+    software_queryset = (
+        AssetSoftware.objects.filter(active=True)
+        .select_related("software__category", "license")
+        .order_by("software__name", "id")
+    )
     return queryset.select_related("owner", "location", "location__parent").prefetch_related(
         "groups",
         "tags",
         "os_entries__family",
         Prefetch("interfaces", queryset=interface_queryset),
         Prefetch("approval_requests", queryset=latest_approval_qs),
+        Prefetch("software_entries", queryset=software_queryset, to_attr="active_software"),
     )
 
 
@@ -118,18 +134,21 @@ def filter_asset_queryset(queryset, params):
         groups = [value.strip() for value in params.getlist("group") if value.strip()]
         os_families = [value.strip() for value in params.getlist("os_family") if value.strip()]
         asset_types = [value.strip() for value in params.getlist("asset_type") if value.strip()]
+        tags = [value.strip() for value in params.getlist("tag") if value.strip()]
     else:
         statuses = [params.get("status", "").strip()]
         owners = [params.get("owner", "").strip()]
         groups = [params.get("group", "").strip()]
         os_families = [params.get("os_family", "").strip()]
         asset_types = [params.get("asset_type", "").strip()]
+        tags = [params.get("tag", "").strip()]
 
     valid_statuses = [value for value in statuses if value in {choice[0] for choice in Asset.Status.choices}]
     valid_asset_types = [value for value in asset_types if value in {choice[0] for choice in Asset.AssetType.choices}]
     valid_owner_ids = [int(value) for value in owners if value.isdigit()]
     valid_group_ids = [int(value) for value in groups if value.isdigit()]
     valid_os_family_ids = [int(value) for value in os_families if value.isdigit()]
+    valid_tag_ids = [int(value) for value in tags if value.isdigit()]
     if q:
         queryset = queryset.filter(
             Q(name__icontains=q) | Q(asset_tag__icontains=q) | Q(serial_number__icontains=q) | Q(notes__icontains=q)
@@ -144,31 +163,27 @@ def filter_asset_queryset(queryset, params):
         queryset = queryset.filter(os_entries__family_id__in=valid_os_family_ids)
     if valid_asset_types:
         queryset = queryset.filter(asset_type__in=valid_asset_types)
+    if valid_tag_ids:
+        # Several tags narrow the result: an asset must carry any of the selected tags.
+        queryset = queryset.filter(tags__id__in=valid_tag_ids)
     return queryset.order_by("name").distinct()
 
 
-def _stringify_interface(interface):
-    ip_values = [ip.address for ip in interface.ip_addresses.all()]
-    ip_list = ",".join(ip_values) if ip_values else "-"
-    return f"{interface.identifier}|{interface.mac_address or '-'}|{ip_list}"
-
-
-def serialize_asset_row(asset):
-    interfaces = "; ".join(_stringify_interface(interface) for interface in asset.interfaces.all())
-    return [
-        asset.name,
-        asset.asset_type,
-        asset.status,
-        asset.owner.email if asset.owner_id else "",
-        "; ".join(group.name for group in asset.groups.all()),
-        asset.asset_tag,
-        asset.serial_number,
-        asset.manufacturer,
-        asset.model,
-        asset.notes,
-        json.dumps(asset.metadata or {}, ensure_ascii=True),
-        interfaces,
-    ]
+def _parse_commissioning_date(raw_value):
+    """Parse a date from an import cell; returns None for an empty cell."""
+    if isinstance(raw_value, datetime):
+        return raw_value.date()
+    if isinstance(raw_value, date):
+        return raw_value
+    text = str(raw_value or "").strip()
+    if not text:
+        return None
+    for date_format in COMMISSIONING_DATE_FORMATS:
+        try:
+            return datetime.strptime(text, date_format).date()
+        except ValueError:
+            continue
+    raise ValueError(f"Invalid commissioning_date '{text}'. Use YYYY-MM-DD or DD.MM.YYYY.")
 
 
 def _parse_groups(raw_value: str):
@@ -231,6 +246,9 @@ def _update_asset_from_row(*, asset: Asset, row: dict, user, creating: bool):
     if creating and not user.is_superuser and not groups:
         raise ValueError("Group is required for new assets.")
 
+    # Optional column: an empty cell keeps the stored date, so partial files never wipe it.
+    commissioning_date = _parse_commissioning_date(row.get("commissioning_date"))
+
     asset.asset_type = asset_type
     asset.status = status
     asset.owner = owner
@@ -240,6 +258,8 @@ def _update_asset_from_row(*, asset: Asset, row: dict, user, creating: bool):
     asset.model = (row.get("model") or "").strip()
     asset.notes = (row.get("notes") or "").strip()
     asset.metadata = metadata
+    if commissioning_date:
+        asset.commissioning_date = commissioning_date
     asset.full_clean()
     asset.save()
 
@@ -354,18 +374,30 @@ class HomeView(LoginRequiredMixin, TemplateView):
         return context
 
 
+TABLE_MAC_PREVIEW = 2
+TABLE_SOFTWARE_PREVIEW = 2
+
+
 def annotate_asset_for_table(asset, *, today=None, now=None):
     """Attach computed display attributes used by the asset table row partial."""
-    from datetime import date
 
     today = today or date.today()
     now = now or timezone.now()
-    mac_addresses = [interface.mac_address for interface in asset.interfaces.all() if interface.mac_address]
-    asset.mac_preview = mac_addresses[:2]
-    asset.mac_extra_count = max(len(mac_addresses) - 2, 0)
+    # Interfaces with a MAC, default ethernet/wifi first; the table shows two, the rest in a bubble.
+    kind_order = {"ethernet": 0, "wifi": 1}
+    mac_interfaces = sorted(
+        (interface for interface in asset.interfaces.all() if interface.mac_address),
+        key=lambda interface: (kind_order.get(interface.kind, 2), interface.identifier),
+    )
+    asset.mac_interfaces = mac_interfaces
+    asset.mac_preview = mac_interfaces[:TABLE_MAC_PREVIEW]
+    asset.mac_extra = mac_interfaces[TABLE_MAC_PREVIEW:]
+    asset.mac_extra_count = len(asset.mac_extra)
+    # All OS records, oldest first, so dual boot machines show both systems.
+    asset.os_list = sorted(asset.os_entries.all(), key=lambda os_entry: os_entry.pk)
     os_labels = []
     asset.os_unsupported = False
-    for os_entry in asset.os_entries.all():
+    for os_entry in asset.os_list:
         label = os_entry.family.name_flavor
         if os_entry.version:
             label = f"{label} {os_entry.version}"
@@ -373,19 +405,27 @@ def annotate_asset_for_table(asset, *, today=None, now=None):
         if os_entry.family.support_status == OSFamily.SupportStatus.UNSUPPORTED:
             asset.os_unsupported = True
     asset.os_display = ", ".join(os_labels)
+    software = getattr(asset, "active_software", None)
+    if software is None:
+        software = list(asset.software_entries.filter(active=True).select_related("software__category", "license"))
+    asset.software_list = software
+    asset.software_preview = software[:TABLE_SOFTWARE_PREVIEW]
+    asset.software_extra_count = max(len(software) - TABLE_SOFTWARE_PREVIEW, 0)
 
-    # Calculate lifecycle percentage
+    # Calculate lifecycle percentage (effective_lifetime_months / end_of_lifetime query the DB: call once)
     asset.lifecycle_percentage = None
     asset.lifecycle_dashoffset = None
     asset.lifecycle_color = "#10b981"  # green
-    if asset.commissioning_date and asset.effective_lifetime_months:
-        end_of_lifetime = asset.end_of_lifetime
+    lifetime_months = asset.effective_lifetime_months if asset.commissioning_date else None
+    asset.end_of_lifetime_date = asset.end_of_lifetime if lifetime_months else None
+    if asset.commissioning_date and lifetime_months:
+        end_of_lifetime = asset.end_of_lifetime_date
         if end_of_lifetime and end_of_lifetime <= today:
             asset.lifecycle_percentage = 100
         elif asset.commissioning_date >= today:
             asset.lifecycle_percentage = 0
         else:
-            total_days = (end_of_lifetime - asset.commissioning_date).days if end_of_lifetime else (asset.effective_lifetime_months * 30)
+            total_days = (end_of_lifetime - asset.commissioning_date).days if end_of_lifetime else (lifetime_months * 30)
             days_passed = (today - asset.commissioning_date).days
             asset.lifecycle_percentage = min(100, int((days_passed / total_days) * 100)) if total_days > 0 else 0
 
@@ -443,7 +483,9 @@ def software_section_context(user, asset, *, form=None, editing_id=None, adding=
     return {
         "asset": asset,
         "software_entries": list(
-            asset.software_entries.filter(active=True).select_related("software__category")
+            asset.software_entries.filter(active=True).select_related(
+                "software__category", "license__software"
+            )
         ),
         "software_can_edit": can_edit_asset(user, asset),
         "software_form": form,
@@ -476,11 +518,9 @@ class AssetListView(LoginRequiredMixin, ListView):
         context = super().get_context_data(**kwargs)
         assets_for_table = list(context.get("object_list", self.object_list))
         filtered_queryset = self.object_list
-        from datetime import date
-        from django.utils import timezone
         today = date.today()
         now = timezone.now()
-        
+
         for asset in assets_for_table:
             annotate_asset_for_table(asset, today=today, now=now)
 
@@ -490,6 +530,14 @@ class AssetListView(LoginRequiredMixin, ListView):
             OSFamily.objects.filter(assetos__asset__in=filtered_queryset)
             .distinct()
             .order_by("family", "name", "flavor", "id")
+        )
+        tag_filters = [value.strip() for value in self.request.GET.getlist("tag") if value.strip()]
+        # Tags of all visible assets (not only the filtered ones): selecting several tags
+        # widens the result, so the other tags must stay selectable.
+        tags = (
+            AssetTag.objects.filter(assets__in=visible_assets_for_user(self.request.user))
+            .distinct()
+            .order_by("name")
         )
         params = self.request.GET.copy()
         params.pop("page", None)
@@ -505,6 +553,13 @@ class AssetListView(LoginRequiredMixin, ListView):
         context["group_filters"] = [value.strip() for value in self.request.GET.getlist("group") if value.strip()]
         context["os_family_filters"] = [value.strip() for value in self.request.GET.getlist("os_family") if value.strip()]
         context["asset_type_filters"] = [value.strip() for value in self.request.GET.getlist("asset_type") if value.strip()]
+        context["tag_filters"] = tag_filters
+        context["tag_choices"] = tags
+        context["has_filters"] = any(
+            self.request.GET.getlist(name)
+            for name in ("q", "status", "owner", "group", "os_family", "asset_type", "tag")
+            if any(value.strip() for value in self.request.GET.getlist(name))
+        )
         context["status_choices"] = Asset.Status.choices
         context["asset_type_choices"] = Asset.AssetType.choices
         context["owner_choices"] = owners
@@ -544,40 +599,34 @@ class AssetCreateView(LoginRequiredMixin, View):
 
 
 class AssetExportView(LoginRequiredMixin, View):
+    """Human-readable export of the (filtered) asset list; see inventory/asset_export.py."""
+
     def get(self, request):
         export_format = request.GET.get("format", "csv").lower()
         queryset = filter_asset_queryset(
-            with_asset_table_related(visible_assets_for_user(request.user)),
+            with_export_related(with_asset_table_related(visible_assets_for_user(request.user))),
             request.GET,
         )
+        export = AssetExport(queryset, request.user)
+        filename = f"assets-export-{timezone.localdate().isoformat()}"
         if export_format == "xlsx":
             try:
-                from openpyxl import Workbook
+                content = export.xlsx_bytes()
             except ImportError:
                 messages.error(request, "XLSX export requires openpyxl.")
                 return redirect("inventory:asset-list")
-
-            workbook = Workbook()
-            sheet = workbook.active
-            sheet.title = "Assets"
-            sheet.append(list(ASSET_EXPORT_COLUMNS) + ["interfaces"])
-            for asset in queryset:
-                sheet.append(serialize_asset_row(asset))
-            buffer = io.BytesIO()
-            workbook.save(buffer)
             response = HttpResponse(
-                buffer.getvalue(),
+                content,
                 content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
-            response["Content-Disposition"] = 'attachment; filename="assets-export.xlsx"'
+            response["Content-Disposition"] = f'attachment; filename="{filename}.xlsx"'
             return response
 
         response = HttpResponse(content_type="text/csv; charset=utf-8")
-        response["Content-Disposition"] = 'attachment; filename="assets-export.csv"'
-        writer = csv.writer(response)
-        writer.writerow([*ASSET_EXPORT_COLUMNS, "interfaces"])
-        for asset in queryset:
-            writer.writerow(serialize_asset_row(asset))
+        response["Content-Disposition"] = f'attachment; filename="{filename}.csv"'
+        # Byte order mark so spreadsheet applications detect UTF-8 (diacritics in names).
+        response.write("\ufeff")
+        export.write_csv(response)
         return response
 
 
@@ -613,6 +662,9 @@ class AssetImportView(LoginRequiredMixin, View):
         if not rows:
             messages.error(request, "Import file is empty.")
             return redirect("inventory:asset-list")
+
+        # Accept both field names and the labels written by the export ("Hostname", "Asset tag").
+        rows = [normalize_import_row(row) for row in rows]
 
         if "name" not in rows[0]:
             messages.error(request, "Missing required column: name.")
@@ -834,17 +886,9 @@ class LocationDetailView(LoginRequiredMixin, DetailView):
                 visible_assets_for_user(self.request.user).filter(location=location)
             )
         )
+        today, now = date.today(), timezone.now()
         for asset in location_assets:
-            mac_addresses = [interface.mac_address for interface in asset.interfaces.all() if interface.mac_address]
-            asset.mac_preview = mac_addresses[:2]
-            asset.mac_extra_count = max(len(mac_addresses) - 2, 0)
-            os_labels = []
-            for os_entry in asset.os_entries.all():
-                label = os_entry.family.name_flavor
-                if os_entry.version:
-                    label = f"{label} {os_entry.version}"
-                os_labels.append(label)
-            asset.os_display = ", ".join(os_labels)
+            annotate_asset_for_table(asset, today=today, now=now)
         context["location_assets"] = location_assets
         context["can_access_admin"] = user_has_admin_access(self.request.user)
         return context
@@ -928,6 +972,7 @@ class AssetEditView(LoginRequiredMixin, View):
                 for row in os_rows
             ]
         return {
+            **software_section_context(self.request.user, asset),
             "asset": asset,
             "asset_form": asset_form or AssetEditForm(instance=asset, user=self.request.user, prefix="asset"),
             "os_form": os_form or AssetOSFeaturesForm(prefix="os-new"),
@@ -1224,9 +1269,15 @@ class UserDetailView(LoginRequiredMixin, DetailView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["can_access_admin"] = user_has_admin_access(self.request.user)
-        context["owned_assets"] = with_asset_table_related(
-            visible_assets_for_user(self.request.user).filter(owner=context["profile_user"])
+        owned_assets = list(
+            with_asset_table_related(
+                visible_assets_for_user(self.request.user).filter(owner=context["profile_user"])
+            ).order_by("name")
         )
+        today, now = date.today(), timezone.now()
+        for asset in owned_assets:
+            annotate_asset_for_table(asset, today=today, now=now)
+        context["owned_assets"] = owned_assets
         return context
 
 
@@ -1349,6 +1400,96 @@ class AssetSoftwareView(LoginRequiredMixin, View):
             )
         form.save()
         return self.render_section(request, asset)
+
+
+class StaffRequiredMixin(LoginRequiredMixin):
+    """Licenses carry keys and purchase details: staff only."""
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.user.is_authenticated and not request.user.is_staff:
+            raise PermissionDenied("Only staff can manage software licenses.")
+        return super().dispatch(request, *args, **kwargs)
+
+
+class LicenseListView(StaffRequiredMixin, TemplateView):
+    """Shared (multi) licenses with seat usage and expiry."""
+
+    template_name = "inventory/license_list.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        show_inactive = self.request.GET.get("inactive") == "1"
+        query = self.request.GET.get("q", "").strip()
+        visible_assets = visible_assets_for_user(self.request.user)
+        installations = (
+            AssetSoftware.objects.filter(active=True)
+            .select_related("asset")
+            .order_by("asset__name", "id")
+        )
+        licenses = SoftwareLicense.objects.select_related("software__category").prefetch_related(
+            Prefetch("installations", queryset=installations, to_attr="active_installations")
+        )
+        if not show_inactive:
+            licenses = licenses.filter(active=True)
+        if query:
+            licenses = licenses.filter(
+                Q(software__name__icontains=query) | Q(name__icontains=query) | Q(license_key__icontains=query)
+            )
+        licenses = list(licenses)
+        visible_ids = set(
+            visible_assets.filter(software_entries__license__in=licenses).values_list("id", flat=True)
+        )
+        for license in licenses:
+            license.used_seats_annotated = len(license.active_installations)
+            # Only assets the user may see are listed by name; the seat count stays complete.
+            license.visible_installations = [
+                entry for entry in license.active_installations if entry.asset_id in visible_ids
+            ]
+            license.hidden_installation_count = len(license.active_installations) - len(license.visible_installations)
+            if license.seats:
+                license.usage_percent = min(100, round(100 * license.used_seats / license.seats))
+            else:
+                license.usage_percent = None
+        context["licenses"] = licenses
+        context["query"] = query
+        context["show_inactive"] = show_inactive
+        context["can_access_admin"] = user_has_admin_access(self.request.user)
+        return context
+
+
+class LicenseEditView(StaffRequiredMixin, View):
+    """Create (no pk) or edit a shared license."""
+
+    template_name = "inventory/license_form.html"
+
+    def get_license(self, pk):
+        if pk is None:
+            return None
+        return get_object_or_404(SoftwareLicense.objects.select_related("software"), pk=pk)
+
+    def render_form(self, request, form, license, status=200):
+        context = {
+            "form": form,
+            "license": license,
+            "software_names": list(Software.objects.values_list("name", flat=True)),
+        }
+        return render(request, self.template_name, context, status=status)
+
+    def get(self, request, pk=None):
+        license = self.get_license(pk)
+        initial = {}
+        if license is None and request.GET.get("software"):
+            initial["software_name"] = request.GET["software"]
+        return self.render_form(request, SoftwareLicenseForm(instance=license, initial=initial), license)
+
+    def post(self, request, pk=None):
+        license = self.get_license(pk)
+        form = SoftwareLicenseForm(request.POST, instance=license)
+        if not form.is_valid():
+            return self.render_form(request, form, license, status=400)
+        saved = form.save()
+        messages.success(request, f"License {saved} saved.")
+        return redirect("inventory:license-list")
 
 
 class AssetCheckView(LoginRequiredMixin, View):

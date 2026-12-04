@@ -426,6 +426,32 @@ class NetworkInterface(TimeStampedModel):
         if self.port_id and self.port.asset_id != self.asset_id:
             raise ValidationError({"port": "Interface port must belong to the same asset."})
 
+    WIFI_IDENTIFIER_PREFIXES = ("wifi", "wlan", "wlp", "wl")
+    ETHERNET_IDENTIFIER_PREFIXES = ("eth", "lan", "enp", "eno", "ens", "en", "dock")
+
+    @property
+    def kind(self) -> str:
+        """Connection kind for display: ``wifi``, ``ethernet``, ``virtual`` or ``other``.
+
+        The port kind wins; interfaces without a (meaningful) port fall back to the
+        identifier naming convention (eth0, wlan0, ...).
+        """
+        port_kind = self.port.port_kind if self.port_id else None
+        identifier = (self.identifier or "").lower()
+        if port_kind == "WIFI" or identifier.startswith(self.WIFI_IDENTIFIER_PREFIXES):
+            return "wifi"
+        if port_kind in ("RJ45", "SFP"):
+            return "ethernet"
+        if port_kind == "VIRTUAL":
+            return "virtual"
+        if identifier.startswith(self.ETHERNET_IDENTIFIER_PREFIXES):
+            return "ethernet"
+        return "other"
+
+    @property
+    def kind_label(self) -> str:
+        return {"wifi": "WiFi", "ethernet": "Ethernet", "virtual": "Virtual", "other": "Other"}[self.kind]
+
     def __str__(self) -> str:
         return f"{self.asset.name}:{self.identifier}"
 
@@ -673,13 +699,116 @@ class Software(TimeStampedModel):
         return software
 
 
+class SoftwareLicense(TimeStampedModel):
+    """A purchased license shared by several installations (volume / multi-license).
+
+    One license number covers ``seats`` installations. Installed software references the
+    license, so the number of used seats is always derived from the active installations.
+    """
+
+    EXPIRING_SOON_DAYS = 30
+
+    software = models.ForeignKey(Software, on_delete=models.PROTECT, related_name="licenses")
+    name = models.CharField(
+        max_length=200,
+        blank=True,
+        help_text="Optional label, e.g. 'Volume license 2026' or the order number.",
+    )
+    license_key = models.CharField(max_length=255, blank=True, verbose_name="License key / number")
+    seats = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Number of purchased seats. Leave empty for an unlimited (site) license.",
+    )
+    valid_from = models.DateField(null=True, blank=True)
+    valid_until = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Last day of validity. Leave empty for a perpetual license.",
+    )
+    notes = models.TextField(blank=True)
+    active = models.BooleanField(default=True)
+
+    history = HistoricalRecords()
+
+    class Meta:
+        ordering = ("software__name", "name", "id")
+
+    def __str__(self) -> str:
+        return f"{self.software.name} – {self.label}"
+
+    @property
+    def label(self) -> str:
+        return self.name or self.license_key or f"License #{self.pk}"
+
+    def clean(self):
+        errors = {}
+        if self.seats is not None and self.seats < 1:
+            errors["seats"] = "Seats must be at least 1 (leave empty for unlimited)."
+        if self.valid_from and self.valid_until and self.valid_until < self.valid_from:
+            errors["valid_until"] = "Valid until must not be earlier than valid from."
+        if errors:
+            raise ValidationError(errors)
+
+    def used_seats_count(self, *, exclude_pk=None) -> int:
+        installations = self.installations.filter(active=True)
+        if exclude_pk:
+            installations = installations.exclude(pk=exclude_pk)
+        return installations.count()
+
+    @property
+    def used_seats(self) -> int:
+        # ``used_seats_annotated`` is set by querysets that annotate the usage in bulk.
+        annotated = getattr(self, "used_seats_annotated", None)
+        return annotated if annotated is not None else self.used_seats_count()
+
+    @property
+    def free_seats(self):
+        if self.seats is None:
+            return None
+        return self.seats - self.used_seats
+
+    @property
+    def is_over_allocated(self) -> bool:
+        return self.seats is not None and self.used_seats > self.seats
+
+    @property
+    def is_expired(self) -> bool:
+        return bool(self.valid_until and self.valid_until < timezone.localdate())
+
+    @property
+    def expires_soon(self) -> bool:
+        if not self.valid_until or self.is_expired:
+            return False
+        return (self.valid_until - timezone.localdate()).days <= self.EXPIRING_SOON_DAYS
+
+    @property
+    def usage_label(self) -> str:
+        if self.seats is None:
+            return f"{self.used_seats} used"
+        return f"{self.used_seats}/{self.seats}"
+
+
 class AssetSoftware(TimeStampedModel):
     """Software installed on an asset, with version, license and free-form details."""
 
     asset = models.ForeignKey(Asset, on_delete=models.CASCADE, related_name="software_entries")
     software = models.ForeignKey(Software, on_delete=models.PROTECT, related_name="installations")
     version = models.CharField(max_length=100, blank=True)
-    license_key = models.CharField(max_length=255, blank=True, verbose_name="License key / number")
+    license = models.ForeignKey(
+        SoftwareLicense,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="installations",
+        help_text="Shared (multi) license this installation consumes a seat of.",
+    )
+    license_key = models.CharField(
+        max_length=255,
+        blank=True,
+        verbose_name="License key / number",
+        help_text="Individual key of this installation. Use a shared license for multi-licenses.",
+    )
     notes = models.TextField(blank=True)
     metadata = models.JSONField(default=dict, blank=True)
     active = models.BooleanField(default=True)
@@ -694,6 +823,33 @@ class AssetSoftware(TimeStampedModel):
     def __str__(self) -> str:
         version = f" {self.version}" if self.version else ""
         return f"{self.asset}: {self.software}{version}"
+
+    def _takes_new_seat(self) -> bool:
+        """True when saving would newly consume a seat of ``self.license``."""
+        if not self.active:
+            return False
+        if not self.pk:
+            return True
+        previous = AssetSoftware.objects.filter(pk=self.pk).values_list("license_id", "active").first()
+        return previous != (self.license_id, True)
+
+    def clean(self):
+        if not self.license_id:
+            return
+        license = self.license
+        if self.software_id and license.software_id != self.software_id:
+            raise ValidationError(
+                {"license": f"License '{license.label}' belongs to {license.software.name}, not to this software."}
+            )
+        # Seat limits are enforced only when a seat is newly taken, so entries of a license
+        # that is already over-allocated or deactivated stay editable.
+        if self._takes_new_seat():
+            if not license.active:
+                raise ValidationError({"license": f"License '{license.label}' is not active."})
+            if license.seats is not None and license.used_seats_count(exclude_pk=self.pk) >= license.seats:
+                raise ValidationError(
+                    {"license": f"License '{license.label}' has no free seat ({license.seats}/{license.seats} used)."}
+                )
 
 
 class TaskRun(models.Model):

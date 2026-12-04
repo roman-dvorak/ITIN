@@ -124,6 +124,11 @@
     </section>
   </div>
 
+  {# Software is saved on its own (HTMX) and does not need the "Save asset" button. #}
+  <section class="mb-4 rounded-lg border border-slate-200 bg-white p-4">
+    {% include "inventory/partials/asset_software_section.html" %}
+  </section>
+
   <section class="rounded-lg border border-slate-200 bg-white p-4">
     <div class="mb-3 flex items-center justify-between">
       <h2 class="text-lg font-medium">Ports and Interfaces</h2>
