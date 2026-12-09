@@ -7,6 +7,8 @@ daphne>=4.1,<5.0
 openpyxl>=3.1,<4.0
 django-allauth[socialaccount]>=65.0,<66.0
 django-q2>=1.7,<2.0
+# Client for the Redis broker of django-q2; django-q2 does not install it itself.
+redis>=5.0,<9.0
 django-simple-history>=3.7,<4.0
 python-dateutil>=2.9,<3.0
 msgraph-sdk>=1.0,<2.0
