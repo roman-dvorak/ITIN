@@ -8,15 +8,18 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
 from django.db.models import Count, Prefetch, Q
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.utils.cache import patch_vary_headers
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 from django.views.generic import DetailView, ListView, TemplateView
 
+from . import asset_filters
 from .access import can_edit_asset, visible_assets_for_user, visible_locations_for_user
 from .asset_export import AssetExport, normalize_import_row, with_export_related
+from .asset_filters import filter_asset_queryset
 from .forms import (
     AssetEditForm,
     AssetQuickEditForm,
@@ -35,7 +38,6 @@ from .models import (
     Asset,
     AssetOS,
     AssetSoftware,
-    AssetTag,
     GuestDevice,
     IPAddress,
     Network,
@@ -124,49 +126,6 @@ def with_asset_table_related(queryset):
         Prefetch("approval_requests", queryset=latest_approval_qs),
         Prefetch("software_entries", queryset=software_queryset, to_attr="active_software"),
     )
-
-
-def filter_asset_queryset(queryset, params):
-    q = params.get("q", "").strip()
-    if hasattr(params, "getlist"):
-        statuses = [value.strip() for value in params.getlist("status") if value.strip()]
-        owners = [value.strip() for value in params.getlist("owner") if value.strip()]
-        groups = [value.strip() for value in params.getlist("group") if value.strip()]
-        os_families = [value.strip() for value in params.getlist("os_family") if value.strip()]
-        asset_types = [value.strip() for value in params.getlist("asset_type") if value.strip()]
-        tags = [value.strip() for value in params.getlist("tag") if value.strip()]
-    else:
-        statuses = [params.get("status", "").strip()]
-        owners = [params.get("owner", "").strip()]
-        groups = [params.get("group", "").strip()]
-        os_families = [params.get("os_family", "").strip()]
-        asset_types = [params.get("asset_type", "").strip()]
-        tags = [params.get("tag", "").strip()]
-
-    valid_statuses = [value for value in statuses if value in {choice[0] for choice in Asset.Status.choices}]
-    valid_asset_types = [value for value in asset_types if value in {choice[0] for choice in Asset.AssetType.choices}]
-    valid_owner_ids = [int(value) for value in owners if value.isdigit()]
-    valid_group_ids = [int(value) for value in groups if value.isdigit()]
-    valid_os_family_ids = [int(value) for value in os_families if value.isdigit()]
-    valid_tag_ids = [int(value) for value in tags if value.isdigit()]
-    if q:
-        queryset = queryset.filter(
-            Q(name__icontains=q) | Q(asset_tag__icontains=q) | Q(serial_number__icontains=q) | Q(notes__icontains=q)
-        )
-    if valid_statuses:
-        queryset = queryset.filter(status__in=valid_statuses)
-    if valid_owner_ids:
-        queryset = queryset.filter(owner_id__in=valid_owner_ids)
-    if valid_group_ids:
-        queryset = queryset.filter(groups__id__in=valid_group_ids)
-    if valid_os_family_ids:
-        queryset = queryset.filter(os_entries__family_id__in=valid_os_family_ids)
-    if valid_asset_types:
-        queryset = queryset.filter(asset_type__in=valid_asset_types)
-    if valid_tag_ids:
-        # Several tags narrow the result: an asset must carry any of the selected tags.
-        queryset = queryset.filter(tags__id__in=valid_tag_ids)
-    return queryset.order_by("name").distinct()
 
 
 def _parse_commissioning_date(raw_value):
@@ -441,22 +400,28 @@ def annotate_asset_for_table(asset, *, today=None, now=None):
             elif asset.lifecycle_percentage > 60:
                 asset.lifecycle_color = "#f59e0b"  # orange
 
-    # Calculate activity status based on last_seen
+    # Calculate activity status based on last_seen; activity_code is the value of the
+    # "activity" list filter (asset_filters.ACTIVITY_CHOICES) for the same bucket.
     if asset.last_seen:
         time_since_seen = now - asset.last_seen
         if time_since_seen.days <= 7:
+            asset.activity_code = "week"
             asset.activity_status = "This week"
             asset.activity_color = "#10b981"  # green
         elif time_since_seen.days <= 30:
+            asset.activity_code = "month"
             asset.activity_status = "Month"
             asset.activity_color = "#f59e0b"  # orange
         elif time_since_seen.days <= 90:
+            asset.activity_code = "quarter"
             asset.activity_status = "3 months"
             asset.activity_color = "#ef4444"  # red
         else:
+            asset.activity_code = "inactive"
             asset.activity_status = "Inactive"
             asset.activity_color = "#6b7280"  # gray
     else:
+        asset.activity_code = "unknown"
         asset.activity_status = "Unknown"
         asset.activity_color = "#9ca3af"  # light gray
 
@@ -495,82 +460,149 @@ def software_section_context(user, asset, *, form=None, editing_id=None, adding=
     }
 
 
-class AssetListView(LoginRequiredMixin, ListView):
+class HtmxLoginRequiredMixin(LoginRequiredMixin):
+    """LoginRequiredMixin for views that HTMX calls from the asset list.
+
+    The usual redirect to the login page would be followed by the XHR and the login page
+    swapped into the list. An expired session reloads the page instead, which then takes
+    the normal route to the login form and back.
+    """
+
+    def handle_no_permission(self):
+        if self.request.headers.get("HX-Request") and not self.request.user.is_authenticated:
+            response = HttpResponse(status=401)
+            response["HX-Refresh"] = "true"
+            return response
+        return super().handle_no_permission()
+
+
+class AssetListView(HtmxLoginRequiredMixin, ListView):
+    """Asset list; filtering, sorting and the column menus live in inventory/asset_filters.py."""
+
     model = Asset
     template_name = "inventory/asset_list.html"
+    # The part of the page (filter panel, pagination, table) that HTMX requests re-render.
+    browser_partial = "asset-browser"
     context_object_name = "assets"
-    paginate_by = 25
-    page_size_options = (25, 50, 100, 200)
+    paginate_by = asset_filters.DEFAULT_PAGE_SIZE
+    page_size_options = asset_filters.PAGE_SIZES
+
+    def setup(self, request, *args, **kwargs):
+        super().setup(request, *args, **kwargs)
+        # One instant for the whole request, so the Activity badge and filter agree.
+        self.now = timezone.now()
+        self.state = asset_filters.parse_asset_list_state(request.GET)
+
+    def is_fragment_request(self):
+        headers = self.request.headers
+        return bool(headers.get("HX-Request")) and not headers.get("HX-History-Restore-Request")
+
+    def get_template_names(self):
+        if self.is_fragment_request():
+            return [f"{self.template_name}#{self.browser_partial}"]
+        return [self.template_name]
 
     def get_paginate_by(self, queryset):
-        raw_value = (self.request.GET.get("per_page") or "").strip()
-        if raw_value.isdigit():
-            page_size = int(raw_value)
-            if page_size in self.page_size_options:
-                return page_size
-        return self.paginate_by
+        return self.state.page_size
 
     def get_queryset(self):
-        queryset = with_asset_table_related(visible_assets_for_user(self.request.user))
-        return filter_asset_queryset(queryset, self.request.GET)
+        self.visible_assets = visible_assets_for_user(self.request.user)
+        queryset = asset_filters.apply_filters(
+            with_asset_table_related(self.visible_assets), self.state, now=self.now
+        )
+        return asset_filters.apply_sort(queryset, self.state)
+
+    def paginate_queryset(self, queryset, page_size):
+        """Clamp an out-of-range page to the last one instead of answering 404.
+
+        Narrowing the filters can leave the requested page behind; HTMX does not swap
+        error responses, so the user would see nothing happen.
+        """
+        paginator = self.get_paginator(
+            queryset,
+            page_size,
+            orphans=self.get_paginate_orphans(),
+            allow_empty_first_page=self.get_allow_empty(),
+        )
+        raw_page = self.request.GET.get(self.page_kwarg) or 1
+        page = paginator.get_page(paginator.num_pages if raw_page == "last" else raw_page)
+        return paginator, page, page.object_list, page.has_other_pages()
+
+    def render_to_response(self, context, **response_kwargs):
+        response = super().render_to_response(context, **response_kwargs)
+        # The same URL answers with the full page or only the fragment.
+        patch_vary_headers(response, ("HX-Request",))
+        if self.is_fragment_request():
+            # The address bar shows the validated state, not the request as sent: forms also
+            # submit empty fields ("q="), and the page may have been clamped to the last one.
+            response["HX-Push-Url"] = asset_filters.current_list_url(self.state, context["page_obj"].number)
+        return response
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         assets_for_table = list(context.get("object_list", self.object_list))
-        filtered_queryset = self.object_list
         today = date.today()
-        now = timezone.now()
 
         for asset in assets_for_table:
-            annotate_asset_for_table(asset, today=today, now=now)
+            annotate_asset_for_table(asset, today=today, now=self.now)
 
-        owners = User.objects.filter(owned_assets__in=filtered_queryset).distinct().order_by("email")
-        groups = OrganizationalGroup.objects.filter(assets__in=filtered_queryset).distinct().order_by("name")
-        os_families = (
-            OSFamily.objects.filter(assetos__asset__in=filtered_queryset)
-            .distinct()
-            .order_by("family", "name", "flavor", "id")
-        )
-        tag_filters = [value.strip() for value in self.request.GET.getlist("tag") if value.strip()]
-        # Tags of all visible assets (not only the filtered ones): selecting several tags
-        # widens the result, so the other tags must stay selectable.
-        tags = (
-            AssetTag.objects.filter(assets__in=visible_assets_for_user(self.request.user))
-            .distinct()
-            .order_by("name")
-        )
-        params = self.request.GET.copy()
-        params.pop("page", None)
-        params_without_per_page = params.copy()
-        params_without_per_page.pop("per_page", None)
+        def selected(name):
+            return [value.strip() for value in self.request.GET.getlist(name) if value.strip()]
+
         context["assets"] = assets_for_table
         context["total_filtered"] = context["paginator"].count if context.get("paginator") else len(assets_for_table)
         context["query"] = self.request.GET.get("q", "").strip()
         context["per_page"] = self.get_paginate_by(self.object_list)
         context["per_page_options"] = self.page_size_options
-        context["status_filters"] = [value.strip() for value in self.request.GET.getlist("status") if value.strip()]
-        context["owner_filters"] = [value.strip() for value in self.request.GET.getlist("owner") if value.strip()]
-        context["group_filters"] = [value.strip() for value in self.request.GET.getlist("group") if value.strip()]
-        context["os_family_filters"] = [value.strip() for value in self.request.GET.getlist("os_family") if value.strip()]
-        context["asset_type_filters"] = [value.strip() for value in self.request.GET.getlist("asset_type") if value.strip()]
-        context["tag_filters"] = tag_filters
-        context["tag_choices"] = tags
-        context["has_filters"] = any(
-            self.request.GET.getlist(name)
-            for name in ("q", "status", "owner", "group", "os_family", "asset_type", "tag")
-            if any(value.strip() for value in self.request.GET.getlist(name))
-        )
+        context["status_filters"] = selected("status")
+        context["owner_filters"] = selected("owner")
+        context["group_filters"] = selected("group")
+        context["os_family_filters"] = selected("os_family")
+        context["asset_type_filters"] = selected("asset_type")
+        context["tag_filters"] = selected("tag")
         context["status_choices"] = Asset.Status.choices
         context["asset_type_choices"] = Asset.AssetType.choices
-        context["owner_choices"] = owners
-        context["group_choices"] = groups
-        context["os_family_choices"] = os_families
-        context["page_query"] = params.urlencode()
-        context["page_query_without_per_page"] = params_without_per_page.urlencode()
+        # owner/group/os_family/tag choices (every value on a visible asset), columns,
+        # active_filters, has_filters, clear_filters_url, none_labels, panel_carry_params.
+        context.update(asset_filters.list_context(self.state, self.visible_assets))
+        # Built from the validated state like every other link of the list.
+        context["page_query"] = asset_filters.list_query(self.state)
+        context["page_query_without_per_page"] = asset_filters.list_query(self.state, remove=("per_page",))
         context["can_edit"] = user_can_edit_any_asset(self.request.user)
         context["can_access_admin"] = user_has_admin_access(self.request.user)
         context["can_create"] = user_can_edit_any_asset(self.request.user)
         return context
+
+
+class AssetFilterMenuView(HtmxLoginRequiredMixin, View):
+    """Body of one column menu of the asset table (sort actions, filter, values with counts).
+
+    Loaded lazily when the menu opens; always a fragment. The column's own parameters in
+    the request are the current ticks, ``menu_q`` narrows a long list of values.
+    """
+
+    template_name = "inventory/partials/asset_filter_menu.html"
+
+    def get(self, request, column):
+        if column not in asset_filters.COLUMNS_BY_KEY:
+            raise Http404("Unknown column.")
+        menu = asset_filters.menu_context(column, request.GET, visible_assets_for_user(request.user))
+        return render(request, self.template_name, {"menu": menu})
+
+
+class AssetCellFilterView(HtmxLoginRequiredMixin, View):
+    """A click on a value in a table cell: show only the assets with that value.
+
+    Redirects to the asset list. When the click came from the list itself, its other
+    filters, sorting and page size are kept (HTMX sends HX-Current-URL, a plain link the
+    Referer); only the query string of that URL is read, never its host.
+    """
+
+    def get(self, request, param, value):
+        if param not in asset_filters.CELL_FILTER_PARAMS:
+            raise Http404("Unknown filter.")
+        current_url = request.headers.get("HX-Current-URL") or request.headers.get("Referer") or ""
+        return redirect(asset_filters.cell_filter_url(param, value, current_url))
 
 
 class AssetCreateView(LoginRequiredMixin, View):

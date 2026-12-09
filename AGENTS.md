@@ -53,6 +53,7 @@ Important patterns:
 * MAC addresses are normalized to lowercase with colons
 * Use `simple_history` for audit trail on Asset model
 * `commissioning_date` is the hardware acquisition date: maintained manually / via CSV import, never taken from Entra (its registration date is the tenant join date)
+* Asset list (`/asset/`) filters, sorting, column menus and click-to-filter cells live in `inventory/asset_filters.py`; the URL is the single source of truth (the export follows it) and HTMX requests re-render the `asset-browser` partial of `asset_list.html`
 
 ---
 

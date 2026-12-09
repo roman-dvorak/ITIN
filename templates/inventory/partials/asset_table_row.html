@@ -1,5 +1,7 @@
 {# One asset = one <tbody>, swapped as a whole by HTMX (outerHTML). mode: collapsed | view | edit #}
 {# Hover bubbles: each trigger is its own "group" wrapper; the panel is shown on hover or keyboard focus. #}
+{# Clicking a value (tag, type, owner, status, activity, OS, software, group) filters the asset list by it. #}
+{% load inventory_extras %}{% on_asset_list as on_list %}
 <tbody id="asset-row-{{ asset.id }}">
   <tr class="align-top {% if mode != 'collapsed' %}bg-blue-50{% endif %}">
     <td class="px-1 py-1.5 align-top">
@@ -41,7 +43,7 @@
           </div>
         {% endif %}
         {% for tag in asset.tags.all %}
-          <a href="{% url 'inventory:asset-list' %}?tag={{ tag.id }}" class="inline-block rounded bg-blue-100 px-1.5 py-0.5 text-[11px] text-blue-800 hover:bg-blue-200" title="{% if tag.description %}{{ tag.description }} – {% endif %}show assets tagged {{ tag.name }}">{{ tag.name }}</a>
+          <a {% include "inventory/partials/asset_cell_filter_attrs.html" with param="tag" value=tag.id %} class="inline-block rounded bg-blue-100 px-1.5 py-0.5 text-[11px] text-blue-800 hover:bg-blue-200" title="{% if tag.description %}{{ tag.description }} – {% endif %}show only assets tagged {{ tag.name }}">{{ tag.name }}</a>
         {% endfor %}
       </div>
       {% if asset.notes %}
@@ -52,7 +54,7 @@
     {# Type #}
     <td class="px-3 py-1.5">
       <div class="group relative inline-block">
-        <div class="cursor-default">{{ asset.get_asset_type_display }}</div>
+        <div><a {% include "inventory/partials/asset_cell_filter_attrs.html" with param="asset_type" value=asset.asset_type %} class="hover:text-blue-700 hover:underline" title="Show only assets of type {{ asset.get_asset_type_display }}">{{ asset.get_asset_type_display }}</a></div>
         {% if asset.serial_number or asset.asset_tag %}
           <div class="mt-0.5 text-[10px] leading-tight text-slate-500">
             {% if asset.serial_number %}S/N: {{ asset.serial_number }}{% endif %}
@@ -73,31 +75,36 @@
     <td class="px-3 py-1.5">
       <div class="group relative inline-block">
         {% if asset.owner %}
-          <a href="{% url 'inventory:user-detail' asset.owner.id %}" class="hover:text-blue-700">
-          {% if asset.owner.first_name or asset.owner.last_name %}
-            {{ asset.owner.first_name }} {{ asset.owner.last_name }}
-          {% else %}
-            {{ asset.owner.email }}
-          {% endif %}
-          </a>
+          <span class="inline-flex items-center gap-1">
+            <a {% include "inventory/partials/asset_cell_filter_attrs.html" with param="owner" value=asset.owner.id %} class="hover:text-blue-700 hover:underline" title="Show only assets of this owner">
+            {% if asset.owner.first_name or asset.owner.last_name %}
+              {{ asset.owner.first_name }} {{ asset.owner.last_name }}
+            {% else %}
+              {{ asset.owner.email }}
+            {% endif %}
+            </a>
+            <a href="{% url 'inventory:user-detail' asset.owner.id %}" class="text-slate-400 hover:text-blue-700" title="Open the user page" aria-label="Open the page of {{ asset.owner.get_full_name|default:asset.owner.email }}"><i data-lucide="user" class="h-3 w-3"></i></a>
+          </span>
           <div class="pointer-events-none invisible absolute left-0 top-full z-30 mt-1 w-72 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow-lg group-hover:visible group-focus-within:visible">
             <p class="font-semibold text-slate-900">{{ asset.owner.get_full_name|default:asset.owner.email }}</p>
             <p>{{ asset.owner.email }}</p>
             {% if asset.location %}<p class="mt-1"><span class="text-slate-500">Location:</span> {{ asset.location.path_label }}</p>{% endif %}
           </div>
         {% else %}
-          <span class="text-slate-500">Unassigned</span>
+          <a {% include "inventory/partials/asset_cell_filter_attrs.html" with param="owner" value="none" %} class="text-slate-500 hover:text-blue-700 hover:underline" title="Show only assets without an owner">Unassigned</a>
         {% endif %}
       </div>
       {% if asset.location %}
-        <div class="mt-0.5 text-[10px] leading-tight text-slate-500">{{ asset.location.path_label }}</div>
+        <div class="mt-0.5 text-[10px] leading-tight text-slate-500">
+          <a href="{% url 'inventory:location-detail' asset.location.id asset.location.slug %}" class="inline-flex items-center gap-0.5 hover:text-blue-700" title="Open the location page"><i data-lucide="map-pin" class="h-2.5 w-2.5 shrink-0"></i>{{ asset.location.path_label }}</a>
+        </div>
       {% endif %}
     </td>
 
     {# Status + lifecycle + approval #}
     <td class="px-3 py-1.5">
       <div class="group relative inline-flex items-center gap-1.5">
-        <span>{{ asset.get_status_display }}</span>
+        <a {% include "inventory/partials/asset_cell_filter_attrs.html" with param="status" value=asset.status %} class="hover:text-blue-700 hover:underline" title="Show only {{ asset.get_status_display|lower }} assets">{{ asset.get_status_display }}</a>
         {% if asset.lifecycle_dashoffset is not None %}
           <svg width="20" height="20" viewBox="0 0 20 20" class="inline-block" aria-label="Lifecycle {{ asset.lifecycle_percentage }}%">
             <circle cx="10" cy="10" r="8" fill="none" stroke="#e5e7eb" stroke-width="2"/>
@@ -143,7 +150,7 @@
     {# Activity #}
     <td class="px-3 py-1.5">
       <div class="group relative inline-block">
-        <span class="inline-block rounded px-2 py-0.5 text-[11px] font-medium" style="background-color: {{ asset.activity_color }}1a; color: {{ asset.activity_color }};">{{ asset.activity_status }}</span>
+        <a {% include "inventory/partials/asset_cell_filter_attrs.html" with param="activity" value=asset.activity_code %} class="inline-block rounded px-2 py-0.5 text-[11px] font-medium hover:underline" style="background-color: {{ asset.activity_color }}1a; color: {{ asset.activity_color }};" title="Show only assets with this activity">{{ asset.activity_status }}</a>
         <div class="pointer-events-none invisible absolute left-0 top-full z-30 mt-1 w-52 rounded border border-slate-200 bg-white p-2 text-xs text-slate-700 shadow-lg group-hover:visible">
           {% if asset.last_seen %}
             <p><span class="text-slate-500">Last seen:</span> {{ asset.last_seen|date:"Y-m-d H:i" }}</p>
@@ -162,7 +169,7 @@
           <div class="space-y-0.5">
             {% for os in asset.os_list %}
               <div class="{% if not forloop.first %}border-t border-dashed border-slate-200 pt-0.5{% endif %}">
-                <div class="{% if os.family.support_status == 'UNSUPPORTED' %}text-red-700{% endif %}">{{ os.family.name_flavor }}</div>
+                <div><a {% include "inventory/partials/asset_cell_filter_attrs.html" with param="os_family" value=os.family_id %} class="hover:underline {% if os.family.support_status == 'UNSUPPORTED' %}text-red-700{% else %}hover:text-blue-700{% endif %}" title="Show only assets running {{ os.family.name_flavor }}">{{ os.family.name_flavor }}</a></div>
                 {% if os.version %}<div class="text-[11px] text-slate-500">{{ os.version }}</div>{% endif %}
               </div>
             {% endfor %}
@@ -182,7 +189,7 @@
           </div>
         </div>
       {% else %}
-        <span class="text-slate-400">Not set</span>
+        <a {% include "inventory/partials/asset_cell_filter_attrs.html" with param="os_family" value="none" %} class="text-slate-400 hover:text-blue-700 hover:underline" title="Show only assets without an operating system">Not set</a>
       {% endif %}
     </td>
 
@@ -192,7 +199,7 @@
         <div class="group relative inline-block">
           <div class="space-y-0.5">
             {% for entry in asset.software_preview %}
-              <div class="max-w-[160px] truncate">{{ entry.software.name }}{% if entry.version %} <span class="text-slate-500">{{ entry.version }}</span>{% endif %}</div>
+              <div class="max-w-[160px] truncate"><a {% include "inventory/partials/asset_cell_filter_attrs.html" with param="software" value=entry.software_id %} class="hover:text-blue-700 hover:underline" title="Show only assets with {{ entry.software.name }}">{{ entry.software.name }}</a>{% if entry.version %} <span class="text-slate-500">{{ entry.version }}</span>{% endif %}</div>
             {% endfor %}
             {% if asset.software_extra_count %}
               <span class="inline-block rounded bg-slate-200 px-1.5 py-0.5 font-medium text-slate-700">+{{ asset.software_extra_count }} more</span>
@@ -212,7 +219,7 @@
           </div>
         </div>
       {% else %}
-        <span class="text-slate-400">-</span>
+        <a {% include "inventory/partials/asset_cell_filter_attrs.html" with param="software" value="none" %} class="text-slate-400 hover:text-blue-700" title="Show only assets without software">-</a>
       {% endif %}
     </td>
 
@@ -262,9 +269,9 @@
     {# Groups #}
     <td class="px-3 py-1.5">
       {% for group in asset.groups.all %}
-        <span class="mb-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700" {% if group.description %}title="{{ group.description }}"{% endif %}>{{ group.name }}</span>
+        <a {% include "inventory/partials/asset_cell_filter_attrs.html" with param="group" value=group.id %} class="mb-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700 hover:bg-slate-200" title="{% if group.description %}{{ group.description }} – {% endif %}show only assets in {{ group.name }}">{{ group.name }}</a>
       {% empty %}
-        <span class="text-slate-400">No groups</span>
+        <a {% include "inventory/partials/asset_cell_filter_attrs.html" with param="group" value="none" %} class="text-slate-400 hover:text-blue-700 hover:underline" title="Show only assets without a group">No groups</a>
       {% endfor %}
     </td>
   </tr>

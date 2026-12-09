@@ -1,0 +1,142 @@
+{% comment %}
+  Body of one column menu of the asset list. Loaded into the header popover when it opens
+  (GET inventory:asset-filter-menu, context "menu") and re-requested while narrowing a long list.
+  Sort and "Clear filter" links apply at once; the filter itself applies with the Apply button.
+  Everything that changes the list swaps #asset-browser (see asset_list.html).
+{% endcomment %}
+<div
+  class="flex flex-col"
+  hx-target="#asset-browser"
+  hx-swap="outerHTML show:none"
+  hx-sync="#asset-browser:replace"
+  hx-indicator="#asset-results"
+>
+  {% if menu.sortable %}
+    <div class="border-b border-slate-200 p-1.5" hx-boost="true">
+      <a
+        href="{{ menu.sort_asc_url }}"
+        {% if menu.sort_direction == "asc" %}aria-current="true"{% endif %}
+        class="flex items-center gap-2 rounded px-2 py-1 hover:bg-slate-100 {% if menu.sort_direction == 'asc' %}font-semibold text-slate-900{% endif %}"
+      >
+        <i data-lucide="arrow-up" class="h-3.5 w-3.5"></i>{{ menu.sort_asc_label }}
+      </a>
+      <a
+        href="{{ menu.sort_desc_url }}"
+        {% if menu.sort_direction == "desc" %}aria-current="true"{% endif %}
+        class="flex items-center gap-2 rounded px-2 py-1 hover:bg-slate-100 {% if menu.sort_direction == 'desc' %}font-semibold text-slate-900{% endif %}"
+      >
+        <i data-lucide="arrow-down" class="h-3.5 w-3.5"></i>{{ menu.sort_desc_label }}
+      </a>
+      {% if menu.sort_clear_url %}
+        <a href="{{ menu.sort_clear_url }}" class="flex items-center gap-2 rounded px-2 py-1 text-slate-500 hover:bg-slate-100">
+          <span class="inline-block h-3.5 w-3.5"></span>Clear sort
+        </a>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  {# Text filters belong to the form below (form="...") so that the narrowing box can sit between them and the list. #}
+  {% for text in menu.text_filters %}
+    <label class="block px-3 pt-2">
+      <span class="mb-1 block font-semibold text-slate-700">{{ text.label }}</span>
+      <input
+        type="search"
+        form="col-menu-form-{{ menu.key }}"
+        name="{{ text.param }}"
+        value="{{ text.value }}"
+        placeholder="{{ text.placeholder }}"
+        {% if forloop.first %}autofocus{% endif %}
+        class="h-8 w-full rounded border border-slate-300 px-2 text-xs"
+      >
+    </label>
+  {% endfor %}
+
+  {% if menu.checklist %}
+    {% if menu.text_filters %}
+      <p class="px-3 pt-3 font-semibold text-slate-700">{{ menu.checklist.label }}</p>
+    {% endif %}
+    {% if menu.checklist.searchable %}
+      {# Not part of the form on purpose: Enter must not apply and "menu_q" must not reach the list URL. #}
+      {# It re-requests this menu with the form's current ticks and swaps only the option list. #}
+      <div class="px-3 pt-2">
+        <input
+          type="search"
+          id="col-menu-search-{{ menu.key }}"
+          name="menu_q"
+          value="{{ menu.checklist.search }}"
+          placeholder="Type to narrow…"
+          aria-label="Narrow {{ menu.label }} values"
+          {% if not menu.text_filters %}autofocus{% endif %}
+          hx-get="{% url 'inventory:asset-filter-menu' menu.key %}"
+          hx-trigger="input changed delay:300ms, search"
+          hx-include="#col-menu-form-{{ menu.key }}"
+          hx-target="#col-menu-options-{{ menu.key }}"
+          hx-select="#col-menu-options-{{ menu.key }}"
+          hx-swap="outerHTML"
+          hx-sync="closest [popover]:replace"
+          hx-indicator="#col-menu-options-{{ menu.key }}"
+          class="h-8 w-full rounded border border-slate-300 px-2 text-xs"
+        >
+      </div>
+    {% endif %}
+  {% endif %}
+
+  <form
+    id="col-menu-form-{{ menu.key }}"
+    method="get"
+    action="{% url 'inventory:asset-list' %}"
+    hx-get="{% url 'inventory:asset-list' %}"
+    hx-push-url="true"
+  >
+    {# The other columns' filters, sorting and page size. #}
+    {% for name, value in menu.carry_params %}
+      <input type="hidden" name="{{ name }}" value="{{ value }}">
+    {% endfor %}
+    {% if menu.checklist %}
+      {# No autofocus in here: this block is swapped while the user types in the narrowing box. #}
+      <fieldset id="col-menu-options-{{ menu.key }}" class="min-w-0 px-1 py-1 [&.htmx-request]:opacity-60">
+        <legend class="sr-only">{{ menu.checklist.label|default:menu.label }} values</legend>
+        <div class="max-h-64 overflow-y-auto">
+          {% for option in menu.checklist.options %}
+            <label class="flex cursor-pointer items-center gap-2 rounded px-2 py-1 hover:bg-slate-100">
+              <input
+                type="checkbox"
+                name="{{ menu.checklist.param }}"
+                value="{{ option.value }}"
+                {% if option.checked %}checked{% endif %}
+                class="h-3.5 w-3.5 rounded border-slate-300"
+              >
+              <span class="min-w-0 flex-1 truncate {% if option.is_blank %}italic text-slate-500{% endif %}" title="{{ option.label }}">{{ option.label }}</span>
+              {% if option.count is not None %}
+                <span class="tabular-nums text-slate-400">{{ option.count }}</span>
+              {% endif %}
+            </label>
+          {% empty %}
+            <p class="px-2 py-2 text-slate-500">No matching values.</p>
+          {% endfor %}
+        </div>
+        {% if menu.checklist.truncated %}
+          <p class="px-2 pt-1 text-[11px] text-slate-500">Showing {{ menu.checklist.shown }} of {{ menu.checklist.total }} – type to narrow.</p>
+        {% endif %}
+      </fieldset>
+    {% endif %}
+    <div class="sticky bottom-0 mt-2 flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2">
+      {% if menu.is_filtered %}
+        <a href="{{ menu.clear_url }}" hx-boost="true" class="text-xs text-slate-600 hover:underline">Clear filter</a>
+      {% endif %}
+      <span class="ml-auto flex gap-2">
+        <button
+          type="button"
+          popovertarget="col-menu-{{ menu.key }}"
+          popovertargetaction="hide"
+          class="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs hover:bg-slate-100"
+        >
+          Cancel
+        </button>
+        <button type="submit" class="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700">
+          Apply
+        </button>
+      </span>
+    </div>
+  </form>
+</div>

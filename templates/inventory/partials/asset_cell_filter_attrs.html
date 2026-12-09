@@ -1,0 +1,8 @@
+{% comment %}
+  Attributes of a table-cell link that shows only the assets with the clicked value.
+  Include it inside an <a ...> tag: {% include "…/asset_cell_filter_attrs.html" with param="group" value=group.id %}.
+  It is a plain link on every page that shows the asset table; on the asset list itself
+  ("on_list", set in asset_table_row.html) HTMX swaps the list region instead of loading the page.
+  hx-boost (not hx-get) keeps Ctrl/Cmd-click opening the filtered list in a new tab.
+  The view keeps the other filters of the list (inventory:asset-cell-filter).
+{% endcomment %}href="{% url 'inventory:asset-cell-filter' param value %}"{% if on_list %} hx-boost="true" hx-target="#asset-browser" hx-swap="outerHTML show:none" hx-sync="#asset-browser:replace" hx-indicator="#asset-results"{% endif %}

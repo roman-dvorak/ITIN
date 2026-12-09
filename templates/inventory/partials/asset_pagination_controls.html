@@ -1,11 +1,21 @@
-<div class="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-700">
+{# Page links and the per-page select re-render the whole list region (see asset_list.html#asset-browser). #}
+<div
+  class="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-700"
+  hx-boost="true"
+  hx-target="#asset-browser"
+  hx-swap="outerHTML show:top"
+  hx-sync="#asset-browser:replace"
+  hx-indicator="#asset-results"
+>
   <div>Filtered assets: {{ total_filtered }} | Page {{ page_obj.number }} / {{ page_obj.paginator.num_pages }}</div>
   <div class="flex flex-wrap items-center gap-2">
     <label class="text-xs text-slate-600" for="per-page-select-{{ control_id }}">Per page</label>
     <select
       id="per-page-select-{{ control_id }}"
+      name="per_page"
+      hx-get="{% url 'inventory:asset-list' %}{% if page_query_without_per_page %}?{{ page_query_without_per_page }}{% endif %}"
+      hx-push-url="true"
       class="h-[32px] rounded border border-slate-300 px-2 text-sm"
-      onchange="window.location='?{% if page_query_without_per_page %}{{ page_query_without_per_page }}&{% endif %}per_page=' + this.value"
     >
       {% for option in per_page_options %}
         <option value="{{ option }}" {% if per_page == option %}selected{% endif %}>{{ option }}</option>

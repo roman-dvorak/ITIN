@@ -2,6 +2,10 @@
   <div>
     <table class="min-w-full divide-y divide-slate-200 text-xs">
     <thead class="bg-slate-50">
+      {# Only the asset list passes "columns"; user and location detail keep the plain header. #}
+      {% if columns %}
+        {% include "inventory/partials/asset_table_filter_head.html" %}
+      {% else %}
       <tr>
         <th class="w-6 px-1 py-1.5"><span class="sr-only">Expand</span></th>
         <th class="px-3 py-1.5 text-left font-medium text-slate-600">Hostname</th>
@@ -14,13 +18,14 @@
         <th class="px-3 py-1.5 text-left font-medium text-slate-600">MAC</th>
         <th class="px-3 py-1.5 text-left font-medium text-slate-600">Groups</th>
       </tr>
+      {% endif %}
     </thead>
     {% for asset in assets %}
       {% include "inventory/partials/asset_table_row.html" with asset=asset mode="collapsed" %}
     {% empty %}
       <tbody>
         <tr>
-          <td class="px-3 py-2 text-slate-500" colspan="10">No assets available.</td>
+          <td class="px-3 py-2 text-slate-500" colspan="10">{% if has_filters %}No assets match the current filters.{% else %}No assets available.{% endif %}</td>
         </tr>
       </tbody>
     {% endfor %}

@@ -25,14 +25,8 @@
           <div class="absolute right-0 z-30 mt-2 w-96 rounded-lg border border-slate-200 bg-white p-3 shadow-lg">
             <div class="space-y-2">
               <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">Export</p>
-              <p class="text-xs text-slate-500">Exports the currently filtered assets. XLSX adds sheets with interfaces, operating systems and software.</p>
+              <p class="text-xs text-slate-500">Use the CSV / XLSX links above the table: they export the currently filtered and sorted assets. XLSX adds sheets with interfaces, operating systems and software.</p>
               <div class="flex items-center gap-2">
-                <a href="{% url 'inventory:asset-export' %}?{% if page_query %}{{ page_query }}&{% endif %}format=csv" class="rounded border border-slate-300 px-3 py-2 text-sm hover:bg-slate-100">
-                  CSV
-                </a>
-                <a href="{% url 'inventory:asset-export' %}?{% if page_query %}{{ page_query }}&{% endif %}format=xlsx" class="rounded border border-slate-300 px-3 py-2 text-sm hover:bg-slate-100">
-                  XLSX
-                </a>
                 <a href="{% url 'inventory:asset-import-template' %}" class="rounded border border-slate-300 px-3 py-2 text-sm hover:bg-slate-100">
                   Import template
                 </a>
@@ -55,110 +49,195 @@
     </div>
   </div>
 
-  <form method="get" id="asset-filter-form" class="mb-4 rounded-lg border border-slate-200 bg-white p-3">
-    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <input
-        type="text"
-        name="q"
-        value="{{ query }}"
-        placeholder="Search by name, tag, serial..."
-        aria-label="Search"
-        class="h-[38px] w-full rounded border border-slate-300 px-3 text-sm"
-      >
-      <select name="asset_type" multiple class="select2 w-full" data-placeholder="All types" aria-label="Type">
-        {% for code, label in asset_type_choices %}
-          <option value="{{ code }}" {% if code in asset_type_filters %}selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-      </select>
-      <select name="status" multiple class="select2 w-full" data-placeholder="All statuses" aria-label="Status">
-        {% for code, label in status_choices %}
-          <option value="{{ code }}" {% if code in status_filters %}selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-      </select>
-      <select name="owner" multiple class="select2 w-full" data-placeholder="All owners" aria-label="Owner">
-        {% for owner_item in owner_choices %}
-          <option value="{{ owner_item.id }}" {% if owner_item.id|stringformat:"s" in owner_filters %}selected{% endif %}>
-            {% if owner_item.first_name or owner_item.last_name %}{{ owner_item.first_name }} {{ owner_item.last_name }} ({{ owner_item.email }}){% else %}{{ owner_item.email }}{% endif %}
-          </option>
-        {% endfor %}
-      </select>
-      <select name="group" multiple class="select2 w-full" data-placeholder="All groups" aria-label="Group">
-        {% for group_item in group_choices %}
-          <option value="{{ group_item.id }}" {% if group_item.id|stringformat:"s" in group_filters %}selected{% endif %}>
-            {{ group_item.name }}
-          </option>
-        {% endfor %}
-      </select>
-      <select name="os_family" multiple class="select2 w-full" data-placeholder="All OS families" aria-label="Operating system">
-        {% for family in os_family_choices %}
-          <option value="{{ family.id }}" {% if family.id|stringformat:"s" in os_family_filters %}selected{% endif %}>
-            {{ family.get_family_display }} | {{ family.name_flavor }}
-          </option>
-        {% endfor %}
-      </select>
-      <select name="tag" multiple class="select2 w-full" data-placeholder="All tags" aria-label="Tag">
-        {% for tag_item in tag_choices %}
-          <option value="{{ tag_item.id }}" {% if tag_item.id|stringformat:"s" in tag_filters %}selected{% endif %}>
-            {{ tag_item.name }}
-          </option>
-        {% endfor %}
-      </select>
-      <div class="flex items-start gap-2">
-        <button type="submit" class="inline-flex h-[38px] items-center rounded bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-700">
-          Filter
-        </button>
-        <a href="{% url 'inventory:asset-list' %}" id="asset-filter-reset" class="inline-flex h-[38px] items-center rounded border border-slate-300 px-4 text-sm hover:bg-slate-100">
-          Reset
-        </a>
-        {% if has_filters %}
-          <span class="self-center text-xs text-slate-500">Filters active</span>
+  {# The view renders only this partial for HTMX requests ("inventory/asset_list.html#asset-browser"). #}
+  {# No inheritable hx-* attributes on #asset-browser: the row-level HTMX buttons inside would pick them up. #}
+  {% partialdef asset-browser inline %}
+  <div id="asset-browser" hx-history="false">
+    {# The panel swaps only #asset-results, so typing and an open select2 are never interrupted. #}
+    {# Everything else (column menus, chips, pagination) swaps #asset-browser, which re-syncs the panel. #}
+    <form
+      method="get"
+      action="{% url 'inventory:asset-list' %}"
+      id="asset-filter-form"
+      hx-get="{% url 'inventory:asset-list' %}"
+      hx-trigger="submit, change[event.target.matches('select')], input changed delay:400ms from:#asset-filter-q"
+      hx-target="#asset-results"
+      hx-select="#asset-results"
+      hx-swap="outerHTML"
+      hx-push-url="true"
+      hx-sync="#asset-browser:replace"
+      hx-indicator="#asset-results"
+      class="mb-4 rounded-lg border border-slate-200 bg-white p-3"
+    >
+      {# Filters and sorting that have no control in this panel (set from the column menus). #}
+      {% for name, value in panel_carry_params %}
+        <input type="hidden" name="{{ name }}" value="{{ value }}">
+      {% endfor %}
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <input
+          type="search"
+          id="asset-filter-q"
+          name="q"
+          value="{{ query }}"
+          placeholder="Search by name, tag, serial..."
+          aria-label="Search"
+          class="h-[38px] w-full rounded border border-slate-300 px-3 text-sm"
+        >
+        <select name="asset_type" multiple class="select2 w-full" data-placeholder="All types" aria-label="Type">
+          {% for code, label in asset_type_choices %}
+            <option value="{{ code }}" {% if code in asset_type_filters %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <select name="status" multiple class="select2 w-full" data-placeholder="All statuses" aria-label="Status">
+          {% for code, label in status_choices %}
+            <option value="{{ code }}" {% if code in status_filters %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <select name="owner" multiple class="select2 w-full" data-placeholder="All owners" aria-label="Owner">
+          <option value="none" {% if "none" in owner_filters %}selected{% endif %}>{{ none_labels.owner }}</option>
+          {% for owner_item in owner_choices %}
+            <option value="{{ owner_item.id }}" {% if owner_item.id|stringformat:"s" in owner_filters %}selected{% endif %}>
+              {% if owner_item.first_name or owner_item.last_name %}{{ owner_item.first_name }} {{ owner_item.last_name }} ({{ owner_item.email }}){% else %}{{ owner_item.email }}{% endif %}
+            </option>
+          {% endfor %}
+        </select>
+        <select name="group" multiple class="select2 w-full" data-placeholder="All groups" aria-label="Group">
+          <option value="none" {% if "none" in group_filters %}selected{% endif %}>{{ none_labels.group }}</option>
+          {% for group_item in group_choices %}
+            <option value="{{ group_item.id }}" {% if group_item.id|stringformat:"s" in group_filters %}selected{% endif %}>
+              {{ group_item.name }}
+            </option>
+          {% endfor %}
+        </select>
+        <select name="os_family" multiple class="select2 w-full" data-placeholder="All OS families" aria-label="Operating system">
+          <option value="none" {% if "none" in os_family_filters %}selected{% endif %}>{{ none_labels.os_family }}</option>
+          {% for family in os_family_choices %}
+            <option value="{{ family.id }}" {% if family.id|stringformat:"s" in os_family_filters %}selected{% endif %}>
+              {{ family.get_family_display }} | {{ family.name_flavor }}
+            </option>
+          {% endfor %}
+        </select>
+        <select name="tag" multiple class="select2 w-full" data-placeholder="All tags" aria-label="Tag">
+          <option value="none" {% if "none" in tag_filters %}selected{% endif %}>{{ none_labels.tag }}</option>
+          {% for tag_item in tag_choices %}
+            <option value="{{ tag_item.id }}" {% if tag_item.id|stringformat:"s" in tag_filters %}selected{% endif %}>
+              {{ tag_item.name }}
+            </option>
+          {% endfor %}
+        </select>
+        <div class="flex items-start gap-2">
+          {# With JavaScript the panel applies on change; the button is the plain-GET fallback. #}
+          <noscript>
+            <button type="submit" class="inline-flex h-[38px] items-center rounded bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-700">
+              Filter
+            </button>
+          </noscript>
+          {# Inside the form, so the form's own target/select must be overridden for this link. #}
+          <a
+            href="{% url 'inventory:asset-list' %}"
+            id="asset-filter-reset"
+            hx-boost="true"
+            hx-target="#asset-browser"
+            hx-select="unset"
+            hx-swap="outerHTML show:none"
+            title="Remove all filters and sorting"
+            class="inline-flex h-[38px] items-center rounded border border-slate-300 px-4 text-sm hover:bg-slate-100"
+          >
+            Reset
+          </a>
+        </div>
+      </div>
+    </form>
+
+    <div id="asset-results" class="transition-opacity [&.htmx-request]:opacity-60">
+      <div class="mb-2 flex flex-wrap items-center gap-1.5 text-xs">
+        <div
+          class="flex flex-wrap items-center gap-1.5"
+          hx-boost="true"
+          hx-target="#asset-browser"
+          hx-swap="outerHTML show:none"
+          hx-sync="#asset-browser:replace"
+          hx-indicator="#asset-results"
+        >
+          {% for filter in active_filters %}
+            <span class="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 py-0.5 pl-2 pr-1 text-blue-900">
+              <button type="button" popovertarget="col-menu-{{ filter.column }}" title="Edit this filter" class="hover:underline">
+                <span class="font-medium">{{ filter.label }}:</span> {{ filter.display }}
+              </button>
+              <a
+                href="{{ filter.remove_url }}"
+                aria-label="Remove filter {{ filter.label }}"
+                title="Remove this filter"
+                class="inline-flex h-4 w-4 items-center justify-center rounded hover:bg-blue-200"
+              >&times;</a>
+            </span>
+          {% empty %}
+            <span class="text-slate-400">No filters applied.</span>
+          {% endfor %}
+          {% if active_filters %}
+            <a href="{{ clear_filters_url }}" class="text-slate-600 hover:underline">Clear all</a>
+          {% endif %}
+        </div>
+        {% if can_create %}
+          {# Plain downloads (not boosted); inside #asset-results so they always match the current filters. #}
+          <span class="ml-auto flex items-center gap-1.5 text-slate-500">
+            Export:
+            <a href="{% url 'inventory:asset-export' %}?{% if page_query %}{{ page_query }}&{% endif %}format=csv" class="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700 hover:bg-slate-100">CSV</a>
+            <a href="{% url 'inventory:asset-export' %}?{% if page_query %}{{ page_query }}&{% endif %}format=xlsx" class="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700 hover:bg-slate-100">XLSX</a>
+          </span>
         {% endif %}
       </div>
+
+      <div class="mb-3">
+        {% include "inventory/partials/asset_pagination_controls.html" with control_id="top" %}
+      </div>
+
+      <section>
+        {% include "inventory/partials/asset_table.html" with assets=assets %}
+      </section>
+
+      <div class="mt-4">
+        {% include "inventory/partials/asset_pagination_controls.html" with control_id="bottom" %}
+      </div>
     </div>
-  </form>
-
-  <div class="mb-3">
-    {% include "inventory/partials/asset_pagination_controls.html" with control_id="top" %}
   </div>
-
-  <section>
-    {% include "inventory/partials/asset_table.html" with assets=assets %}
-  </section>
-
-  <div class="mt-4">
-    {% include "inventory/partials/asset_pagination_controls.html" with control_id="bottom" %}
-  </div>
+  {% endpartialdef %}
 
   <script>
-    (function() {
+    // Remember the last filters: saved when the list is opened with filters and whenever HTMX
+    // pushes a new list URL, restored only on a fresh visit to the bare list (not on Back or reload).
+    (function () {
       var STORAGE_KEY = "asset_list_filters";
-      var form = document.getElementById("asset-filter-form");
-      var resetBtn = document.getElementById("asset-filter-reset");
-
-      function hasQueryParams() {
-        return window.location.search.length > 1;
-      }
-
-      if (!hasQueryParams()) {
+      var LIST_PATH = "{% url 'inventory:asset-list' %}";
+      var navigation = performance.getEntriesByType("navigation")[0];
+      if (window.location.search.length <= 1 && (!navigation || navigation.type === "navigate")) {
         var saved = localStorage.getItem(STORAGE_KEY);
         if (saved) {
           window.location.replace(window.location.pathname + "?" + saved);
           return;
         }
       }
-
-      if (form) {
-        form.addEventListener("submit", function() {
-          var params = new URLSearchParams(new FormData(form)).toString();
-          localStorage.setItem(STORAGE_KEY, params);
+      function remember() {
+        if (window.location.pathname !== LIST_PATH) {
+          return;
+        }
+        var kept = new URLSearchParams();
+        new URLSearchParams(window.location.search).forEach(function (value, key) {
+          if (key !== "page" && value !== "") {
+            kept.append(key, value);
+          }
         });
-      }
-
-      if (resetBtn) {
-        resetBtn.addEventListener("click", function() {
+        var query = kept.toString();
+        if (query) {
+          localStorage.setItem(STORAGE_KEY, query);
+        } else {
           localStorage.removeItem(STORAGE_KEY);
-        });
+        }
       }
+      if (window.location.search.length > 1) {
+        remember();
+      }
+      document.body.addEventListener("htmx:pushedIntoHistory", remember);
     })();
   </script>
 {% endblock %}
