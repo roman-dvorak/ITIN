@@ -1,9 +1,9 @@
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 
-from inventory.models import Asset, AssetOS, IPAddress, Network, NetworkInterface, OSFamily, OSVersion, Port
+from inventory.models import Asset, AssetOS, IPAddress, Network, NetworkInterface, OSFamily, Port
 
 User = get_user_model()
 
@@ -27,21 +27,28 @@ class ModelRulesTests(TestCase):
         self.assertEqual(interface.port.asset_id, asset.id)
         self.assertEqual(interface.port.name, "LAN")
 
-    def test_os_family_version_uniqueness(self):
-        family = OSFamily.objects.create(name="Windows 11 Enterprise")
-        OSVersion.objects.create(family=family, version="23H2")
-        with self.assertRaises(IntegrityError):
-            OSVersion.objects.create(family=family, version="23H2")
+    def test_os_catalog_item_is_unique(self):
+        # The OS catalog is one row per family + name + flavor; versions are free text on AssetOS.
+        OSFamily.objects.create(family=OSFamily.FamilyType.WINDOWS, name="Windows 11", flavor="Enterprise")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            OSFamily.objects.create(family=OSFamily.FamilyType.WINDOWS, name="Windows 11", flavor="Enterprise")
+        # The same name is a different catalog item in another flavor or family.
+        OSFamily.objects.create(family=OSFamily.FamilyType.WINDOWS, name="Windows 11", flavor="Pro")
+        OSFamily.objects.create(family=OSFamily.FamilyType.OTHER, name="Windows 11", flavor="Enterprise")
+        self.assertEqual(OSFamily.objects.filter(name="Windows 11").count(), 3)
 
-    def test_asset_os_rejects_version_from_other_family(self):
+    def test_asset_keeps_every_os_record(self):
+        # Dual boot: an asset has one AssetOS per installed system; asset_os is the latest one.
         asset = Asset.objects.create(name="pc-2", owner=self.user, asset_type=Asset.AssetType.COMPUTER)
-        family_a = OSFamily.objects.create(name="Windows 11 Enterprise")
-        family_b = OSFamily.objects.create(name="Ubuntu")
-        version_b = OSVersion.objects.create(family=family_b, version="24.04")
+        windows = OSFamily.objects.create(family=OSFamily.FamilyType.WINDOWS, name="Windows 11", flavor="Enterprise")
+        ubuntu = OSFamily.objects.create(family=OSFamily.FamilyType.LINUX, name="Ubuntu")
+        AssetOS.objects.create(asset=asset, family=windows, version="23H2")
+        latest = AssetOS.objects.create(asset=asset, family=ubuntu, version="24.04")
 
-        assignment = AssetOS(asset=asset, family=family_a, version=version_b)
-        with self.assertRaises(ValidationError):
-            assignment.full_clean()
+        self.assertEqual(asset.os_entries.count(), 2)
+        self.assertEqual(asset.asset_os, latest)
+        self.assertEqual(str(latest), "Ubuntu 24.04")
+        self.assertEqual(windows.name_flavor, "Windows 11 - Enterprise")
 
     def test_ip_must_be_within_network_cidr(self):
         network = Network.objects.create(name="office", cidr="192.168.1.0/24")

@@ -180,6 +180,11 @@ def _os_label(os_entry) -> str:
     return f"{label} {os_entry.version}" if os_entry.version else label
 
 
+def _os_entries(asset):
+    """OS records oldest first, the order the asset table shows them in (dual boot)."""
+    return sorted(asset.os_entries.all(), key=lambda os_entry: os_entry.pk)
+
+
 def _software_label(entry) -> str:
     return f"{entry.software.name} {entry.version}" if entry.version else entry.software.name
 
@@ -258,7 +263,7 @@ class AssetExport:
                 if asset.last_checked_at
                 else "",
                 approvals[0].get_status_display() if approvals else "",
-                _join(_os_label(os_entry) for os_entry in asset.os_entries.all()),
+                _join(_os_label(os_entry) for os_entry in _os_entries(asset)),
                 _join(_software_label(entry) for entry in self._software(asset)),
                 _join(interface.mac_address for interface in interfaces),
                 _join(ip.address for interface in interfaces for ip in interface.ip_addresses.all()),
@@ -294,7 +299,7 @@ class AssetExport:
 
     def os_rows(self):
         for asset in self.assets:
-            for os_entry in asset.os_entries.all():
+            for os_entry in _os_entries(asset):
                 yield [
                     asset.name,
                     os_entry.family.name_flavor,
